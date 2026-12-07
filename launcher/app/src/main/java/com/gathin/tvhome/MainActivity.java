@@ -338,6 +338,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private boolean reordering;
     /** The Compagnon side panel (CompanionPanel), or null when the theme does not ask for it. */
     private CompanionPanel companion;
+    /** Times the tiles were rebuilt at the panel's narrower width (at most twice, see the grid layout listener). */
+    private int companionTileResets;
     /** Key of the tile being carried in reorder mode, or null. */
     private String movingKey;
     /** Tile order when reorder mode started, to save only when something moved. */
@@ -718,6 +720,15 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             int inner = (r - l) - grid.getPaddingLeft() - grid.getPaddingRight();
             int tileW = AppAdapter.tileWidthPx(inner, h, COLUMNS, rowsBelowDock, cfg.dockTitle, cfg.dockRow, density);
             int itemH = AppAdapter.itemHeightPx(AppAdapter.tileHeightPx(tileW), density);
+            // Compagnon panel: the grid is narrower than the screen, but the first tiles can be created while it
+            // is still being measured (width 0), at the full-screen design size. Rebuild them once at the real size.
+            if (companion != null && inner > 0 && companionTileResets < 2) {
+                View first = grid.getChildCount() > 0 ? grid.getChildAt(0).findViewById(R.id.card) : null;
+                if (first != null && first.getLayoutParams().width != tileW) {
+                    companionTileResets++;
+                    grid.post(() -> { grid.setAdapter(null); grid.setAdapter(adapter); });
+                }
+            }
             int dockRow = itemH + (int) (AppAdapter.DOCK_EXTRA_DP * density);   // item height plus DockDecoration offsets
             int gridRows = itemH * rowsBelowDock;
             // Keep the hero below the header when the library is enabled on a short screen,

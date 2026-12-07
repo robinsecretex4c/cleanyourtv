@@ -305,7 +305,8 @@ final class CompanionPanel {
             if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
                 if (lastAppFocus != null && lastAppFocus.isAttachedToWindow() && lastAppFocus.isShown()
                         && lastAppFocus.requestFocus()) return true;
-                appsSide.requestFocus(View.FOCUS_RIGHT);
+                View tile = appsSide.findViewById(R.id.card);   // the first dock tile, not the top-bar pill
+                if (tile == null || !tile.isShown() || !tile.requestFocus()) appsSide.requestFocus(View.FOCUS_RIGHT);
                 return true;
             }
             // Up, Down and Left stay on the button.
@@ -314,13 +315,25 @@ final class CompanionPanel {
         }
         if (code == KeyEvent.KEYCODE_DPAD_LEFT && appsSide instanceof ViewGroup && isInside(focused, appsSide)) {
             View next = FocusFinder.getInstance().findNextFocus((ViewGroup) appsSide, focused, View.FOCUS_LEFT);
-            if (next == null) {
+            // The focus finder also returns views far below or above (a dock tile seen from a top-bar pill):
+            // only a view on the same row counts as "something to the left"; otherwise Left goes to the panel.
+            if (next == null || !sameRow((ViewGroup) appsSide, focused, next)) {
                 lastAppFocus = focused;
                 talk.requestFocus();
                 return true;
             }
         }
         return false;
+    }
+
+    private static boolean sameRow(ViewGroup root, View a, View b) {
+        android.graphics.Rect ra = new android.graphics.Rect(), rb = new android.graphics.Rect();
+        a.getDrawingRect(ra);
+        b.getDrawingRect(rb);
+        root.offsetDescendantRectToMyCoords(a, ra);
+        root.offsetDescendantRectToMyCoords(b, rb);
+        int cb = rb.centerY();
+        return cb >= ra.top && cb <= ra.bottom;
     }
 
     private static boolean isInside(View v, View container) {
