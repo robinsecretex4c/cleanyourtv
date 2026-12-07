@@ -14,7 +14,7 @@ android {
         minSdk 26
         targetSdk 34
         versionCode 15
-        versionName '3.6-robin3'
+        versionName '3.6-robin7'
     }
 
     buildTypes {

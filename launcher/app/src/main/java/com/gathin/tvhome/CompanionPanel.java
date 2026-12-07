@@ -96,10 +96,12 @@ final class CompanionPanel {
     private String greeting;
     private boolean greetedThisVisit;
     private View lastAppFocus;
+    private CompanionVideo video;
 
     /** The panel when the theme asks for it and the Compagnon app is installed; null otherwise (nothing changes). */
     static CompanionPanel attach(Activity activity) {
-        if (!enabled(activity)) return null;
+        JSONObject cfg = readConfig(activity);
+        if (!cfg.optBoolean("companion_panel", false)) return null;
         try {
             activity.getPackageManager().getPackageInfo(PKG, 0);
         } catch (PackageManager.NameNotFoundException e) {
@@ -110,33 +112,48 @@ final class CompanionPanel {
         View root = content.getChildAt(0);
         CompanionPanel p = new CompanionPanel(activity, root);
         content.removeView(root);
+        // stage (black) -> [optional full-screen video, split -> [floating glass card, the apps]]
+        FrameLayout stage = new FrameLayout(activity);
+        stage.setBackgroundColor(0xFF000000);
         LinearLayout split = new LinearLayout(activity);
         split.setOrientation(LinearLayout.HORIZONTAL);
-        split.setBackgroundColor(0xFF000000);
         int screenW = activity.getResources().getDisplayMetrics().widthPixels;
         int panelW = Math.round(screenW * WIDTH_FRACTION);
-        split.addView(p.build(), new LinearLayout.LayoutParams(panelW, ViewGroup.LayoutParams.MATCH_PARENT));
+        File clip = new File(Config.dir(activity), CompanionVideo.FILE_NAME);
+        if (cfg.optBoolean("companion_video", false) && clip.isFile()) {
+            // While it plays the apps' own plain background steps aside so the video shows behind them too.
+            p.video = CompanionVideo.behind(stage, clip, cfg.optInt("companion_video_dim", 30), root);
+        }
+        // The card floats: a margin all round, a little less on the apps' side.
+        FrameLayout slot = new FrameLayout(activity);
+        slot.setPadding(p.dp(26), p.dp(26), p.dp(10), p.dp(26));
+        slot.setClipToPadding(false);
+        slot.addView(p.build(), new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        split.addView(slot, new LinearLayout.LayoutParams(panelW, ViewGroup.LayoutParams.MATCH_PARENT));
         split.addView(root, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-        content.addView(split, new FrameLayout.LayoutParams(
+        stage.addView(split, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        content.addView(stage, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         p.bind();
         p.tts = new TextToSpeech(activity.getApplicationContext(), p::onTtsInit);
         return p;
     }
 
-    /** "companion_panel": true in the pushed theme's config.json (tools/theme.sh). Off by default. */
-    static boolean enabled(Context ctx) {
+    /** The pushed theme's config.json (tools/theme.sh), or an empty object: every option is off by default. */
+    static JSONObject readConfig(Context ctx) {
         File dir = Config.dir(ctx);
-        if (dir == null) return false;
+        if (dir == null) return new JSONObject();
         File f = new File(dir, Config.FILE_NAME);
-        if (!f.isFile() || f.length() > 64 * 1024) return false;
+        if (!f.isFile() || f.length() > 64 * 1024) return new JSONObject();
         try (FileInputStream in = new FileInputStream(f)) {
             byte[] buf = new byte[(int) f.length()];
             int n = 0, r;
             while (n < buf.length && (r = in.read(buf, n, buf.length - n)) > 0) n += r;
-            return new JSONObject(new String(buf, 0, n, StandardCharsets.UTF_8)).optBoolean("companion_panel", false);
+            return new JSONObject(new String(buf, 0, n, StandardCharsets.UTF_8));
         } catch (Exception e) {
-            return false;
+            return new JSONObject();
         }
     }
 
@@ -157,16 +174,15 @@ final class CompanionPanel {
     private View build() {
         panel = new LinearLayout(activity);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(40), dp(30), dp(28), dp(28));
-        GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0xFF2A0306, 0xFF120103, 0xFF050000});
-        panel.setBackground(bg);
+        panel.setPadding(dp(26), dp(22), dp(22), dp(22));
+        panel.setBackground(glass());
+        panel.setElevation(dp(10));
         panel.setClipChildren(false);
 
         LinearLayout header = new LinearLayout(activity);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = text("Compagnon", 30, 0xFFFFFFFF, medium);
+        TextView title = text("Compagnon", 26, 0xFFFFFFFF, medium);
         header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         status = text("", 12, 0xB3FFFFFF, medium);
         status.setLetterSpacing(0.14f);
@@ -220,6 +236,25 @@ final class CompanionPanel {
         return panel;
     }
 
+    /**
+     * Frosted glass without blur (RenderEffect needs Android 12; this TV runs 11): a dark tinted translucent
+     * fill, a soft white sheen at the top, and a thin bright rim, in a card with big rounded corners.
+     */
+    private android.graphics.drawable.Drawable glass() {
+        float r = dp(30);
+        GradientDrawable fill = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0x8C000000, 0x8C000000, 0x8C000000});
+        fill.setCornerRadius(r);
+        GradientDrawable sheen = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0x26FFFFFF, 0x08FFFFFF, 0x00FFFFFF});
+        sheen.setCornerRadius(r);
+        GradientDrawable rim = new GradientDrawable();
+        rim.setCornerRadius(r);
+        rim.setColor(0);
+        rim.setStroke(Math.max(1, dp(1)), 0x47FFFFFF);
+        return new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{fill, sheen, rim});
+    }
+
     private StateListDrawable talkBackground() {
         GradientDrawable on = new GradientDrawable();
         on.setColor(0xFFFFFFFF);
@@ -253,13 +288,14 @@ final class CompanionPanel {
         tv.setLineSpacing(0, 1.12f);
         tv.setPadding(dp(18), dp(10), dp(18), dp(10));
         GradientDrawable b = new GradientDrawable();
-        float r = dp(18), small = dp(5);
+        float r = dp(20), small = dp(6);
         if (kind == Kind.USER) {
-            b.setColor(0x33FFFFFF);
+            b.setColor(0x38FFFFFF);
+            b.setStroke(Math.max(1, dp(1)), 0x29FFFFFF);
             b.setCornerRadii(new float[]{r, r, r, r, small, small, r, r});
         } else if (kind == Kind.BOT) {
-            b.setColor(0xCC1C1C20);
-            b.setStroke(Math.max(1, dp(1)), 0x22FFFFFF);
+            b.setColor(0x1FFFFFFF);
+            b.setStroke(Math.max(1, dp(1)), 0x29FFFFFF);
             b.setCornerRadii(new float[]{r, r, r, r, r, r, small, small});
         } else {
             b.setColor(0x99701820);
@@ -347,7 +383,12 @@ final class CompanionPanel {
 
     // ------------------------------------------------------------------ lifecycle
 
+    void onResume() {
+        if (video != null) video.onResume();
+    }
+
     void onPause() {
+        if (video != null) video.onPause();
         requestId++;
         if (recognizer != null) recognizer.cancel();
         if (tts != null) tts.stop();
@@ -357,6 +398,7 @@ final class CompanionPanel {
     }
 
     void onDestroy() {
+        if (video != null) video.onPause();
         if (recognizer != null) recognizer.destroy();
         recognizer = null;
         if (tts != null) tts.shutdown();
