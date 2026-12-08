@@ -1387,7 +1387,9 @@ final class CompanionPanel {
     private final RecognitionListener listener = new RecognitionListener() {
         @Override public void onReadyForSpeech(Bundle params) { status.setText("Je t'écoute"); }
         @Override public void onBeginningOfSpeech() {}
-        @Override public void onRmsChanged(float rmsdB) {}
+        @Override public void onRmsChanged(float rmsdB) {
+            if (constellation != null) constellation.setVoiceLevel(rmsdB);   // « Onde de ta voix »
+        }
         @Override public void onBufferReceived(byte[] buffer) {}
         @Override public void onEndOfSpeech() { status.setText("Je réfléchis"); }
         @Override public void onEvent(int eventType, Bundle params) {}

@@ -47,6 +47,11 @@ final class ConstellationView extends TextureView implements TextureView.Surface
 
     void setMode(int m) { mode = m; }
 
+    /** The listener's voice (SpeechRecognizer.onRmsChanged, in dB): each rise sends a magenta wave outwards. */
+    private volatile float micDb;
+    private volatile long micAt;
+    void setVoiceLevel(float rmsDb) { micDb = rmsDb; micAt = SystemClock.uptimeMillis(); }
+
     /** Projected nodes for the texts' fibres: x, y, depth for ANCHORS nodes (view coordinates), and the camera. */
     static final int ANCHORS = 16;
     private final float[] published = new float[ANCHORS * 3 + 3];
@@ -138,6 +143,8 @@ final class ConstellationView extends TextureView implements TextureView.Surface
                 last = now;
                 if (now - propT > 1000) { propT = now; forced = debugMode(); scene.forceDive = debugDive(); }   // adb: setprop debug.compagnon.mode 0..3, to test the states
                 scene.setFrame(frameL, frameT, frameR, frameB);
+                scene.mic = now - micAt < 700 ? clamp((micDb + 2f) / 10f, 0, 1) : -1;
+                if (forced == LISTEN && scene.mic < 0) scene.mic = 0.85f * voice(scene.t);   // test (adb): a voice that talks
                 scene.frame(dt, forced >= 0 ? forced : mode, now - wordAt < 220, width, height);
                 synchronized (published) { scene.publish(published); }
                 hasAnchors = true;
@@ -228,6 +235,11 @@ final class ConstellationView extends TextureView implements TextureView.Surface
         final float[][] loose = new float[24][6];   // a, b, life, dx, dy, seed ; life<0 = free
         final float[][] sparks = new float[48][5];  // shape?, a, b, p, speed ; p<0 = free
         float t, since, wave, flash, cutT = 5, v;
+        // « Onde de ta voix » (listening): one magenta wave per rise of the voice, from the core to the edge,
+        // stronger and further when louder. vw: radius (<0 = free), strength, reach
+        float mic = -1, ml, trough, sinceWave;
+        final float[][] vw = new float[10][3];
+        float[] rn;
         int state = -1, shot;
         final float[] cam = {0, .35f, 1, 0, 0};
         // dives (idle only): every minute or two the camera goes into the network for ~25 s, and the second
@@ -263,7 +275,8 @@ final class ConstellationView extends TextureView implements TextureView.Surface
         Scene(int n) {
             N = n;
             bx = new float[N]; by = new float[N]; bz = new float[N]; sz = new float[N]; hair = new float[N]; hl = new float[N];
-            px = new float[N]; py = new float[N]; pk = new float[N]; col = new int[N]; nf = new float[N];
+            px = new float[N]; py = new float[N]; pk = new float[N]; col = new int[N]; nf = new float[N]; rn = new float[N];
+            for (float[] w : vw) w[0] = -1;
             int[][] shells = {{20, Math.round(N * .12f)}, {55, Math.round(N * .33f)}, {93, 0}};
             shells[2][1] = N - shells[0][1] - shells[1][1];
             int i = 0;
@@ -278,6 +291,7 @@ final class ConstellationView extends TextureView implements TextureView.Surface
                     col[i] = i % PAL.length; sz[i] = 0.45f + rnd.nextFloat() * 0.65f; hair[i] = rnd.nextFloat() * 7; hl[i] = 0.03f + rnd.nextFloat() * 0.06f;
                 }
             }
+            for (int q = 0; q < N; q++) rn[q] = (float) Math.sqrt(bx[q] * bx[q] + by[q] * by[q] + bz[q] * bz[q]);
             // 3 nearest neighbours each, plus long fibres from the core
             int max = N * 3 + 16, c = 0, c2 = 0;
             int[] a = new int[max], b = new int[max], a2 = new int[N * 3], b2 = new int[N * 3];
@@ -452,6 +466,33 @@ final class ConstellationView extends TextureView implements TextureView.Surface
             eyeEdges();
         }
 
+        /** The real voice level, smoothed (quick up, slow down); a new wave on each rise (a syllable, a peak). */
+        void listenVoice(float dt) {
+            float lvl = mic >= 0 ? mic : 0.22f * voice(t);   // no level from the recogniser: soft, regular waves
+            ml += (lvl - ml) * Math.min(1, dt * (lvl > ml ? 16 : 4));
+            v = ml;
+            trough = Math.min(trough, ml);
+            sinceWave += dt;
+            if (ml > 0.06f && ml - trough > (mic >= 0 ? 0.1f : 0.05f) && sinceWave > 0.13f) {
+                for (float[] w : vw) {
+                    if (w[0] >= 0) continue;
+                    w[0] = 0; w[1] = clamp(0.35f + ml * 0.9f, 0, 1); w[2] = 0.55f + 0.7f * ml;
+                    break;
+                }
+                trough = ml; sinceWave = 0;
+            }
+        }
+        /** How lit a point at radius r (world units) is by the voice waves, 0..~1.5. */
+        float voiceGlow(float r, float width) {
+            float g = 0;
+            for (float[] w : vw) {
+                if (w[0] < 0) continue;
+                float life = w[0] / w[2], f = (float) Math.pow(1 - life, 1.6) * Math.min(1, w[0] / 0.06f);
+                g += (float) Math.exp(-sq(r - w[0]) / width) * w[1] * f;
+            }
+            return g;
+        }
+
         // ---- one frame
 
         void frame(float dt, int mode, boolean word, int w, int h) {
@@ -462,7 +503,13 @@ final class ConstellationView extends TextureView implements TextureView.Surface
                 if (mode == THINK) enterThink();
             }
             t += dt; since += dt;
-            v = mode == LISTEN || mode == SPEAK ? voice(t) : 0;
+            v = mode == SPEAK ? voice(t) : 0;
+            if (mode == LISTEN) listenVoice(dt); else ml = trough = 0;
+            for (float[] vwave : vw) {
+                if (vwave[0] < 0) continue;
+                vwave[0] += dt * (0.5f + 0.45f * vwave[1]);
+                if (vwave[0] > vwave[2]) vwave[0] = -1;
+            }
             if (mode == SPEAK && word) v = Math.max(v, 0.9f);
             float[][] shots = SHOTS[mode];
             if (mode == IDLE) {
@@ -599,7 +646,9 @@ final class ConstellationView extends TextureView implements TextureView.Surface
             for (int i = 0; i < N; i++) {
                 float x = bx[i] * breathe, y = by[i] * breathe, z = bz[i] * breathe;
                 if (waves) {
-                    float r = (float) Math.sqrt(x * x + y * y + z * z) + 1e-4f, push = (float) Math.exp(-sq(r - wave) / 0.012f) * (mode == SPEAK ? 0.05f + v * 0.06f : 0.09f);
+                    float r = (float) Math.sqrt(x * x + y * y + z * z) + 1e-4f, push = mode == SPEAK
+                            ? (float) Math.exp(-sq(r - wave) / 0.012f) * (0.05f + v * 0.06f)
+                            : voiceGlow(rn[i], 0.008f) * 0.035f;
                     x += x / r * push; y += y / r * push; z += z / r * push;
                     x += noise(t * 6, bx[i] * 9) * v * 0.015f; y += noise(t * 6, by[i] * 9) * v * 0.015f;
                 }
@@ -624,11 +673,16 @@ final class ConstellationView extends TextureView implements TextureView.Surface
                 int a = ea[e], b = eb[e];
                 float depth = (pk[a] + pk[b]) / 2, blur = clamp((1.05f - depth) * 3, 0, 1);
                 float al = baseA * (0.45f + 0.55f * Math.min(depth, 1.6f)) * (1 - blur * 0.45f) * Math.min(nf[a], nf[b]);
-                if (waves) {
-                    float r = ((float) Math.sqrt(bx[a] * bx[a] + by[a] * by[a] + bz[a] * bz[a]) + (float) Math.sqrt(bx[b] * bx[b] + by[b] * by[b] + bz[b] * bz[b])) / 2;
-                    al += (float) Math.exp(-sq(r - wave) / 0.02f) * (mode == SPEAK ? 0.3f + v * 0.5f : 0.5f);
+                float g = 0;
+                if (mode == SPEAK) {
+                    float r = (rn[a] + rn[b]) / 2;
+                    al += (float) Math.exp(-sq(r - wave) / 0.02f) * (0.3f + v * 0.5f);
+                } else if (mode == LISTEN) {
+                    g = voiceGlow((rn[a] + rn[b]) / 2, 0.016f) * 1.3f;
                 }
                 strand(px[a], py[a], px[b], py[b], es[e], (mode == IDLE ? 0.035f : 0.06f) + active * (1 - active) * 1.2f, al, PAL[col[a]], blur > .6f ? 1 : strands);
+                // the wave runs along the fibre in magenta, then the fibre falls back to its colour
+                if (g > 0.03f) strand(px[a], py[a], px[b], py[b], es[e] + 3, 0.03f, Math.min(0.95f, g * 0.9f) * Math.min(nf[a], nf[b]), MAG, 1);
             }
             if (dv > 0.02f) dive(dv, baseA);
             // the eye's threads
@@ -666,6 +720,10 @@ final class ConstellationView extends TextureView implements TextureView.Surface
                 float blur = clamp((1.05f - pk[i]) * 3, 0, 1), r = (sz[i] + (mode == SPEAK ? v * 0.8f : 0)) * Math.min(pk[i], 2.2f) * 2.6f * (1 + blur * 1.6f);
                 float a = clamp((0.35f + 0.65f * pk[i] * (0.6f + 0.4f * (float) Math.sin(t * 2 + bx[i] * 20))) * (1 - blur * 0.55f) * (1 - active * 0.3f), 0, 1);
                 point(px[i], py[i], r * 3, PAL[col[i]], a * nf[i]);
+                if (mode == LISTEN) {
+                    float g = voiceGlow(rn[i], 0.008f);
+                    if (g > 0.04f) point(px[i], py[i], r * 3 * (1.6f + g), MAG, Math.min(0.9f, g * 0.8f) * nf[i]);
+                }
             }
             for (int i = 0; i < K; i++) if (sw[i] > 0.05f) point(sx[i], sy[i], 6, PAL[col[src[i]]], sw[i]);
             for (float[] p : sparks) {
