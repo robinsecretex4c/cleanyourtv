@@ -1822,6 +1822,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     @Override
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
+        // Compagnon panel: Back goes to the Compagnon card and listens (or closes what is open on it).
+        if (companion != null && !reordering && companion.onBack()) return;
         // Home screen: Back goes nowhere, unless back_opens_clock is on.
         if (backOpensClock) startActivity(new Intent(this, ClockActivity.class));
     }

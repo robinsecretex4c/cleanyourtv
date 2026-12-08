@@ -33,6 +33,12 @@
     <queries>
         <!-- Compagnon panel: the Compagnon app, the speech recognition service and the text-to-speech engine. -->
         <package android:name="com.robin.compagnon" />
+        <!-- Compagnon open_url: the web browsers, to open a page in the TV one directly (no chooser). -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>

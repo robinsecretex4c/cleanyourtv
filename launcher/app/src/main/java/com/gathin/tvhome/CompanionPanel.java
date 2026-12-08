@@ -63,8 +63,20 @@ final class CompanionPanel {
     // Protocole de CompanionService (com.robin.compagnon).
     private static final int MSG_HELLO = 1;
     private static final int MSG_ASK = 2;
+    private static final int MSG_PREVIEW = 4;
+    private static final int MSG_STOP = 5;
     private static final int MSG_ANSWER = 10;
     private static final int MSG_ERROR = 11;
+    private static final int MSG_SPEAK_END = 12;
+    private static final String VOICE_GOOGLE = "google";
+    /** OpenAI text-to-speech voices (gpt-4o-mini-tts), with a word on each. */
+    private static final String[][] VOICES = {
+            {VOICE_GOOGLE, "Voix de la télé", "Google, gratuite"},
+            {"marin", "Marin", "naturelle, posée"}, {"cedar", "Cedar", "naturelle, grave"},
+            {"alloy", "Alloy", "neutre"}, {"ash", "Ash", "claire"}, {"ballad", "Ballad", "douce"},
+            {"coral", "Coral", "chaleureuse"}, {"echo", "Echo", "calme"}, {"fable", "Fable", "expressive"},
+            {"nova", "Nova", "vive"}, {"onyx", "Onyx", "grave"}, {"sage", "Sage", "posée"},
+            {"shimmer", "Shimmer", "lumineuse"}, {"verse", "Verse", "expressive"}};
     private static final String KEY_TEXT = "text";
 
     private enum State { IDLE, LISTENING, THINKING, SPEAKING }
@@ -99,6 +111,30 @@ final class CompanionPanel {
     private CompanionVideo video;
     private ConstellationView constellation;
     private TextView errorLine;
+    // Card overlays: the menu (Up from the card), the conversation, the voices, a visual from the AI, a confirmation.
+    private FrameLayout cardStage;
+    private LinearLayout menu;
+    private View menuHandle;
+    private ScrollView voiceScroll;
+    private LinearLayout voiceList;
+    private FrameLayout info;
+    private TextView confirm;
+    private JSONObject pendingAction;
+    private Intent pendingIntent;
+    private boolean serviceSpeaking;
+    private int previewId = -1;
+    private String appNamesCache;
+    private long appNamesAt;
+    private final java.util.Random rnd = new java.util.Random();
+    private final Runnable hideInfo = this::closeInfo;
+    private final Runnable cancelPending = this::cancelAction;
+    private final Runnable wordTick = new Runnable() {
+        @Override public void run() {
+            if (!serviceSpeaking) return;
+            if (constellation != null && rnd.nextInt(5) != 0) constellation.onWord();
+            main.postDelayed(this, 180 + rnd.nextInt(140));
+        }
+    };
     private final Runnable hideError = () -> { if (errorLine != null) errorLine.setVisibility(View.GONE); };
 
     /** The panel when the theme asks for it and the Compagnon app is installed; null otherwise (nothing changes). */
@@ -196,15 +232,14 @@ final class CompanionPanel {
 
         scroll = new ScrollView(activity);
         scroll.setFocusable(false);
+        scroll.setFillViewport(true);
         scroll.setVerticalFadingEdgeEnabled(true);
         scroll.setFadingEdgeLength(dp(40));
         scroll.setVerticalScrollBarEnabled(false);
         messages = new LinearLayout(activity);
         messages.setOrientation(LinearLayout.VERTICAL);
+        messages.setPadding(dp(16), dp(64), dp(16), dp(20));
         scroll.addView(messages);
-        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        sp.topMargin = dp(14);
-        panel.addView(scroll, sp);
         scroll.setVisibility(View.GONE);
 
         partial = text("", 17, 0x99FFFFFF, regular);
@@ -229,6 +264,7 @@ final class CompanionPanel {
         talk.setNextFocusLeftId(talk.getId());
         talk.setOnClickListener(v -> onTalkPressed());
         talk.setOnFocusChangeListener((v, has) -> {
+            if (menuHandle != null) menuHandle.setVisibility(has ? View.VISIBLE : View.INVISIBLE);
             if (has && !greetedThisVisit && greeting != null && state == State.IDLE) {
                 greetedThisVisit = true;
                 speak(greeting);
@@ -249,6 +285,8 @@ final class CompanionPanel {
         FrameLayout.LayoutParams ep = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
         ep.bottomMargin = dp(16);
         stage.addView(errorLine, ep);
+        addOverlays(stage);
+        cardStage = stage;
         stage.setClipToOutline(true);
         stage.setOutlineProvider(new android.view.ViewOutlineProvider() {
             @Override public void getOutline(View v, android.graphics.Outline o) { o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), dp(30)); }
@@ -257,6 +295,426 @@ final class CompanionPanel {
 
         setState(State.IDLE);
         return panel;
+    }
+
+    /** The overlays over the constellation, in z order: visual, conversation, voices, menu, confirmation. */
+    private void addOverlays(FrameLayout stage) {
+        int M = ViewGroup.LayoutParams.MATCH_PARENT, W = ViewGroup.LayoutParams.WRAP_CONTENT;
+        info = new FrameLayout(activity);
+        info.setPadding(dp(22), dp(22), dp(22), dp(22));
+        info.setVisibility(View.GONE);
+        stage.addView(info, new FrameLayout.LayoutParams(M, M));
+
+        scroll.setBackgroundColor(0xD9050507);
+        stage.addView(scroll, new FrameLayout.LayoutParams(M, M));
+
+        voiceScroll = new ScrollView(activity);
+        voiceScroll.setBackgroundColor(0xD9050507);
+        voiceScroll.setVerticalScrollBarEnabled(false);
+        voiceList = new LinearLayout(activity);
+        voiceList.setOrientation(LinearLayout.VERTICAL);
+        voiceList.setPadding(dp(16), dp(64), dp(16), dp(20));
+        voiceScroll.addView(voiceList);
+        voiceScroll.setVisibility(View.GONE);
+        stage.addView(voiceScroll, new FrameLayout.LayoutParams(M, M));
+
+        // A small bar at the top while the card has focus: Up opens the menu.
+        menuHandle = new View(activity);
+        GradientDrawable hb = new GradientDrawable();
+        hb.setColor(0x80FFFFFF);
+        hb.setCornerRadius(dp(2));
+        menuHandle.setBackground(hb);
+        menuHandle.setVisibility(View.INVISIBLE);
+        FrameLayout.LayoutParams hp = new FrameLayout.LayoutParams(dp(34), dp(4), Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+        hp.topMargin = dp(10);
+        stage.addView(menuHandle, hp);
+
+        menu = new LinearLayout(activity);
+        menu.setOrientation(LinearLayout.HORIZONTAL);
+        menu.setGravity(Gravity.CENTER);
+        menu.setPadding(dp(12), dp(14), dp(12), 0);
+        menu.addView(menuButton("Conversation", this::showConversation));
+        menu.addView(menuButton("Voix", this::showVoices));
+        menu.addView(menuButton("Applis", () -> {
+            closeOverlays();
+            if (activity instanceof MainActivity) ((MainActivity) activity).onLibraryRequested();
+        }));
+        menu.setVisibility(View.GONE);
+        stage.addView(menu, new FrameLayout.LayoutParams(M, W, Gravity.TOP));
+
+        confirm = text("", 15, 0xFFFFFFFF, medium);
+        confirm.setGravity(Gravity.CENTER);
+        confirm.setLineSpacing(0, 1.2f);
+        confirm.setPadding(dp(16), dp(12), dp(16), dp(12));
+        GradientDrawable cb = new GradientDrawable();
+        cb.setColor(0xE6101014);
+        cb.setStroke(Math.max(1, dp(1)), 0x66FFFFFF);
+        cb.setCornerRadius(dp(18));
+        confirm.setBackground(cb);
+        confirm.setVisibility(View.GONE);
+        FrameLayout.LayoutParams cp = new FrameLayout.LayoutParams(M, W, Gravity.BOTTOM);
+        cp.setMargins(dp(16), 0, dp(16), dp(18));
+        stage.addView(confirm, cp);
+    }
+
+    private Button menuButton(String label, Runnable action) {
+        Button b = new Button(activity);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTypeface(medium);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        b.setStateListAnimator(null);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setPadding(dp(14), dp(8), dp(14), dp(8));
+        b.setTextColor(new android.content.res.ColorStateList(
+                new int[][]{{android.R.attr.state_focused}, {}}, new int[]{0xFF111111, 0xFFFFFFFF}));
+        b.setBackground(pill(0x33FFFFFF, 0xFFFFFFFF, dp(16)));
+        b.setFocusable(true);
+        b.setOnClickListener(v -> action.run());
+        b.setOnFocusChangeListener((v, has) -> {
+            if (!has) main.post(() -> {
+                View f = activity.getCurrentFocus();
+                if (menu.getVisibility() == View.VISIBLE && (f == null || !isInside(f, menu))) menu.setVisibility(View.GONE);
+            });
+        });
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(dp(4), 0, dp(4), 0);
+        b.setLayoutParams(lp);
+        return b;
+    }
+
+    private StateListDrawable pill(int off, int on, int radius) {
+        GradientDrawable a = new GradientDrawable();
+        a.setColor(on);
+        a.setCornerRadius(radius);
+        GradientDrawable b = new GradientDrawable();
+        b.setColor(off);
+        b.setStroke(Math.max(1, dp(1)), 0x29FFFFFF);
+        b.setCornerRadius(radius);
+        StateListDrawable s = new StateListDrawable();
+        s.addState(new int[]{android.R.attr.state_focused}, a);
+        s.addState(new int[]{}, b);
+        return s;
+    }
+
+    // ------------------------------------------------------------------ menu, conversation, voices
+
+    private void openMenu() {
+        closeInfo();
+        menu.setVisibility(View.VISIBLE);
+        menu.getChildAt(0).requestFocus();
+    }
+
+    private boolean anyOverlay() {
+        return menu.getVisibility() == View.VISIBLE || scroll.getVisibility() == View.VISIBLE
+                || voiceScroll.getVisibility() == View.VISIBLE;
+    }
+
+    /** Closes the menu, the conversation and the voices, and gives the focus back to the card. */
+    private void closeOverlays() {
+        boolean had = isInside(activity.getCurrentFocus(), cardStage) && activity.getCurrentFocus() != talk;
+        menu.setVisibility(View.GONE);
+        scroll.setVisibility(View.GONE);
+        scroll.setFocusable(false);
+        voiceScroll.setVisibility(View.GONE);
+        voiceList.removeAllViews();
+        if (had) talk.requestFocus();
+    }
+
+    private void showConversation() {
+        closeOverlays();
+        menu.setVisibility(View.GONE);
+        if (messages.getChildCount() == 0) addBubble("Pas encore de conversation.", Kind.BOT);
+        scroll.setVisibility(View.VISIBLE);
+        scroll.setFocusable(true);
+        scroll.requestFocus();
+        scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+        scroll.requestFocus();
+    }
+
+    private android.content.SharedPreferences prefs() {
+        return activity.getSharedPreferences("compagnon", Context.MODE_PRIVATE);
+    }
+
+    private String voice() {
+        return prefs().getString("voice", VOICE_GOOGLE);
+    }
+
+    private void showVoices() {
+        closeOverlays();
+        String current = voice();
+        View focus = null;
+        TextView head = text("Voix du Compagnon", 18, 0xFFFFFFFF, medium);
+        head.setPadding(dp(6), 0, 0, dp(10));
+        voiceList.addView(head);
+        for (String[] v : VOICES) {
+            Button b = new Button(activity);
+            boolean on = v[0].equals(current);
+            b.setText((on ? "✓  " : "     ") + v[1] + "  ·  " + v[2]);
+            b.setAllCaps(false);
+            b.setTypeface(on ? medium : regular);
+            b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+            b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            b.setStateListAnimator(null);
+            b.setMinHeight(0);
+            b.setMinimumHeight(0);
+            b.setPadding(dp(14), dp(10), dp(14), dp(10));
+            b.setTextColor(new android.content.res.ColorStateList(
+                    new int[][]{{android.R.attr.state_focused}, {}}, new int[]{0xFF111111, 0xFFFFFFFF}));
+            b.setBackground(pill(on ? 0x33FFFFFF : 0x00000000, 0xFFFFFFFF, dp(14)));
+            b.setOnClickListener(x -> chooseVoice(v[0]));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.topMargin = dp(4);
+            voiceList.addView(b, lp);
+            if (on) focus = b;
+        }
+        voiceScroll.setVisibility(View.VISIBLE);
+        if (focus == null) focus = voiceList.getChildAt(1);
+        focus.requestFocus();
+    }
+
+    private void chooseVoice(String v) {
+        prefs().edit().putString("voice", v).apply();
+        chooseVoiceMark(v);
+        stopSpeech();
+        requestId++;
+        if (VOICE_GOOGLE.equals(v)) {
+            speak("Bonjour, c'est la voix de la télé.");
+        } else {
+            previewId = requestId;
+            Bundle b = new Bundle();
+            b.putString("voice", v);
+            b.putString(KEY_TEXT, "Salut, c'est ma nouvelle voix. Elle te plaît ?");
+            if (send(MSG_PREVIEW, previewId, b)) setState(State.THINKING);
+        }
+    }
+
+    /** Marks the chosen voice without rebuilding the list (the focus stays where it is). */
+    private void chooseVoiceMark(String v) {
+        for (int i = 1; i < voiceList.getChildCount(); i++) {
+            Button b = (Button) voiceList.getChildAt(i);
+            String[] d = VOICES[i - 1];
+            boolean on = d[0].equals(v);
+            b.setText((on ? "✓  " : "     ") + d[1] + "  ·  " + d[2]);
+            b.setTypeface(on ? medium : regular);
+            b.setBackground(pill(on ? 0x33FFFFFF : 0x00000000, 0xFFFFFFFF, dp(14)));
+        }
+    }
+
+    // ------------------------------------------------------------------ what the AI shows and opens
+
+    private void showInfo(JSONObject p, byte[] image) {
+        info.removeAllViews();
+        LinearLayout col = new LinearLayout(activity);
+        col.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0xB3050507);
+        bg.setStroke(Math.max(1, dp(1)), 0x33FFFFFF);
+        bg.setCornerRadius(dp(22));
+        col.setBackground(bg);
+        col.setPadding(dp(20), dp(18), dp(20), dp(18));
+        String type = p.optString("type");
+        TextView title = text(p.optString("titre"), 20, 0xFFFFFFFF, medium);
+        title.setLineSpacing(0, 1.1f);
+        col.addView(title);
+        org.json.JSONArray items = p.optJSONArray("elements");
+        if (items == null) items = new org.json.JSONArray();
+        String unit = p.optString("unite", "");
+        int M = ViewGroup.LayoutParams.MATCH_PARENT, W = ViewGroup.LayoutParams.WRAP_CONTENT;
+        if (("barres".equals(type) || "courbe".equals(type)) && items.length() > 0) {
+            int n = items.length();
+            String[] labels = new String[n];
+            double[] values = new double[n];
+            for (int i = 0; i < n; i++) {
+                JSONObject e = items.optJSONObject(i);
+                labels[i] = e == null ? "" : e.optString("label");
+                values[i] = e == null ? 0 : e.optDouble("valeur", 0);
+                if (Double.isNaN(values[i])) values[i] = 0;
+            }
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(M, 0, 1f);
+            lp.topMargin = dp(14);
+            col.addView(new CompanionChart(activity, labels, values, "courbe".equals(type), unit, regular), lp);
+        } else if ("image".equals(type) && image != null) {
+            android.graphics.Bitmap bm = android.graphics.BitmapFactory.decodeByteArray(image, 0, image.length);
+            if (bm != null) {
+                android.widget.ImageView iv = new android.widget.ImageView(activity);
+                iv.setImageBitmap(bm);
+                iv.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(M, 0, 1f);
+                lp.topMargin = dp(14);
+                col.addView(iv, lp);
+            }
+        } else if ("chiffres".equals(type)) {
+            for (int i = 0; i < items.length() && i < 4; i++) {
+                JSONObject e = items.optJSONObject(i);
+                if (e == null) continue;
+                String big = e.optString("texte", "");
+                if (big.isEmpty() && e.has("valeur")) big = CompanionChart.format(e.optDouble("valeur"), unit);
+                TextView v = text(big, 34, 0xFFFFFFFF, medium);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(M, W);
+                lp.topMargin = dp(16);
+                col.addView(v, lp);
+                TextView l = text(e.optString("label"), 14, 0xB3FFFFFF, regular);
+                l.setPadding(0, dp(4), 0, 0);
+                col.addView(l);
+            }
+        } else {
+            for (int i = 0; i < items.length() && i < 8; i++) {
+                JSONObject e = items.optJSONObject(i);
+                if (e == null) continue;
+                String t = e.optString("label");
+                if (!e.optString("texte", "").isEmpty()) t += " · " + e.optString("texte");
+                TextView v = text("•  " + t, 16, 0xFFF4F4F4, regular);
+                v.setLineSpacing(0, 1.12f);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(M, W);
+                lp.topMargin = dp(10);
+                col.addView(v, lp);
+            }
+        }
+        boolean fill = col.getChildCount() > 1 && col.getChildAt(1).getLayoutParams() instanceof LinearLayout.LayoutParams
+                && ((LinearLayout.LayoutParams) col.getChildAt(1).getLayoutParams()).weight > 0;
+        info.addView(col, new FrameLayout.LayoutParams(M, fill ? M : W, Gravity.CENTER));
+        info.setVisibility(View.VISIBLE);
+        if (constellation != null) constellation.setAlpha(0.35f);
+        main.removeCallbacks(hideInfo);
+        main.postDelayed(hideInfo, 20000);
+    }
+
+    private void closeInfo() {
+        main.removeCallbacks(hideInfo);
+        if (info != null && info.getVisibility() == View.VISIBLE) {
+            info.setVisibility(View.GONE);
+            info.removeAllViews();
+        }
+        if (constellation != null) constellation.setAlpha(1f);
+    }
+
+    /** open_app / open_url from the AI: nothing opens until OK on the card. */
+    private void proposeAction(JSONObject a) {
+        String type = a.optString("type");
+        Intent intent = null;
+        String what = null;
+        if ("open_app".equals(type)) {
+            Object[] app = findApp(a.optString("nom"));
+            if (app == null) {
+                addBubble("Je ne trouve pas l'appli « " + a.optString("nom") + " » sur la télé.", Kind.ERROR);
+                return;
+            }
+            intent = (Intent) app[1];
+            what = (String) app[0];
+        } else if ("open_url".equals(type)) {
+            android.net.Uri u = android.net.Uri.parse(a.optString("url").trim());
+            String scheme = u.getScheme() == null ? "" : u.getScheme().toLowerCase(Locale.ROOT);
+            if (!scheme.equals("https") && !scheme.equals("http") || u.getHost() == null) {
+                addBubble("Adresse web invalide.", Kind.ERROR);
+                return;
+            }
+            intent = new Intent(Intent.ACTION_VIEW, u).addCategory(Intent.CATEGORY_BROWSABLE);
+            // A browser can list several activities (this TV's has a phone one and a TV one): take the TV one.
+            android.content.pm.ResolveInfo pick = null;
+            for (android.content.pm.ResolveInfo r : activity.getPackageManager().queryIntentActivities(intent, 0)) {
+                // Android TV's "no browser" stub only shows an error: never pick it.
+                if (r.activityInfo.packageName.startsWith("com.google.android.tv.frameworkpackagestubs")) continue;
+                String cls = r.activityInfo.name.substring(r.activityInfo.name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT);
+                if (pick == null || cls.contains("tv")) pick = r;
+            }
+            if (pick != null) intent.setComponent(new ComponentName(pick.activityInfo.packageName, pick.activityInfo.name));
+            what = "la page " + u.getHost().replaceFirst("^www\\.", "");
+        }
+        if (intent == null) return;
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        pendingAction = a;
+        pendingIntent = intent;
+        confirm.setText("Ouvrir " + what + " ?\nOK pour ouvrir · Retour pour annuler");
+        confirm.setVisibility(View.VISIBLE);
+        if (!talk.isFocused()) {
+            View f = activity.getCurrentFocus();
+            if (f != null && isInside(f, appsSide)) lastAppFocus = f;
+            talk.requestFocus();
+        }
+        main.removeCallbacks(cancelPending);
+        main.postDelayed(cancelPending, 25000);
+    }
+
+    private void cancelAction() {
+        main.removeCallbacks(cancelPending);
+        pendingAction = null;
+        pendingIntent = null;
+        if (confirm != null) confirm.setVisibility(View.GONE);
+    }
+
+    private void runAction() {
+        Intent i = pendingIntent;
+        cancelAction();
+        if (i == null) return;
+        stopSpeech();
+        setState(State.IDLE);
+        try {
+            activity.startActivity(i);
+        } catch (RuntimeException e) {
+            addBubble(Intent.ACTION_VIEW.equals(i.getAction())
+                    ? "Aucun navigateur sur la télé pour ouvrir cette page." : "Impossible d'ouvrir l'appli.", Kind.ERROR);
+        }
+    }
+
+    /** The launchable apps: {label, launch intent}, TV launcher entries first. */
+    private java.util.List<Object[]> apps() {
+        PackageManager pm = activity.getPackageManager();
+        java.util.List<Object[]> out = new ArrayList<>();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        for (String cat : new String[]{Intent.CATEGORY_LEANBACK_LAUNCHER, Intent.CATEGORY_LAUNCHER}) {
+            Intent q = new Intent(Intent.ACTION_MAIN).addCategory(cat);
+            for (android.content.pm.ResolveInfo r : pm.queryIntentActivities(q, 0)) {
+                String pkg = r.activityInfo.packageName;
+                if (pkg.equals(activity.getPackageName()) || pkg.equals(PKG) || !seen.add(pkg)) continue;
+                Intent li = new Intent(Intent.ACTION_MAIN).addCategory(cat)
+                        .setComponent(new ComponentName(pkg, r.activityInfo.name));
+                out.add(new Object[]{String.valueOf(r.loadLabel(pm)), li, pkg});
+            }
+        }
+        return out;
+    }
+
+    private String appNames() {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (appNamesCache == null || now - appNamesAt > 120000) {
+            StringBuilder sb = new StringBuilder();
+            for (Object[] a : apps()) {
+                if (sb.length() > 0) sb.append(", ");
+                sb.append(a[0]);
+            }
+            appNamesCache = sb.toString();
+            appNamesAt = now;
+        }
+        return appNamesCache;
+    }
+
+    private static String norm(String s) {
+        s = java.text.Normalizer.normalize(s == null ? "" : s, java.text.Normalizer.Form.NFD)
+                .replaceAll("\\p{M}+", "").toLowerCase(Locale.ROOT);
+        return s.replaceAll("[^a-z0-9]", "");
+    }
+
+    /** The best app for a spoken name: same name, then a name that starts or contains it, then the package. */
+    private Object[] findApp(String name) {
+        String q = norm(name);
+        if (q.isEmpty()) return null;
+        Object[] best = null;
+        int bestScore = 0;
+        for (Object[] a : apps()) {
+            String l = norm((String) a[0]);
+            String pkg = ((String) a[2]).toLowerCase(Locale.ROOT);
+            int score = l.equals(q) ? 100 : l.startsWith(q) || q.startsWith(l) && l.length() >= 3 ? 60
+                    : l.contains(q) ? 40 : pkg.contains(q) ? 30 : 0;
+            if (score > bestScore) {
+                bestScore = score;
+                best = a;
+            }
+        }
+        return best;
     }
 
     /**
@@ -306,6 +764,7 @@ final class CompanionPanel {
 
     private void addBubble(String s, Kind kind) {
         if (kind == Kind.ERROR && errorLine != null) {
+            errorLine.bringToFront();
             errorLine.setText(s);
             errorLine.setVisibility(View.VISIBLE);
             main.removeCallbacks(hideError);
@@ -368,7 +827,33 @@ final class CompanionPanel {
         if (event.getAction() != KeyEvent.ACTION_DOWN || focused == null) return false;
         int code = event.getKeyCode();
         boolean inPanel = isInside(focused, panel);
+        if (inPanel && focused != talk) {
+            // Inside an overlay of the card: the arrows stay in it; Down from the menu goes back to the card.
+            boolean vertical = code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN;
+            boolean arrow = vertical || code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT;
+            if (!arrow) return false;
+            if (focused == scroll) {
+                if (vertical) scroll.smoothScrollBy(0, (code == KeyEvent.KEYCODE_DPAD_UP ? -1 : 1) * dp(120));
+                return true;
+            }
+            ViewGroup box = isInside(focused, menu) ? menu : isInside(focused, voiceList) ? voiceList : null;
+            if (box == menu && code == KeyEvent.KEYCODE_DPAD_DOWN) {
+                closeOverlays();
+                talk.requestFocus();
+                return true;
+            }
+            if (box == null) return true;
+            int dir = code == KeyEvent.KEYCODE_DPAD_UP ? View.FOCUS_UP : code == KeyEvent.KEYCODE_DPAD_DOWN ? View.FOCUS_DOWN
+                    : code == KeyEvent.KEYCODE_DPAD_LEFT ? View.FOCUS_LEFT : View.FOCUS_RIGHT;
+            View next = FocusFinder.getInstance().findNextFocus(box, focused, dir);
+            if (next != null) next.requestFocus();
+            return true;
+        }
         if (inPanel) {
+            if (code == KeyEvent.KEYCODE_DPAD_UP) {
+                openMenu();
+                return true;
+            }
             if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
                 if (lastAppFocus != null && lastAppFocus.isAttachedToWindow() && lastAppFocus.isShown()
                         && lastAppFocus.requestFocus()) return true;
@@ -414,17 +899,55 @@ final class CompanionPanel {
 
     // ------------------------------------------------------------------ lifecycle
 
+    /**
+     * Test hook: adb shell setprop debug.compagnon.ask "question" sends that question as if it had been said
+     * (a new text each time). Only the shell can set debug.* properties.
+     */
+    private String lastDebugAsk;
+    private final Runnable debugAsk = new Runnable() {
+        @Override public void run() {
+            String q = "";
+            try {
+                Object v = Class.forName("android.os.SystemProperties").getMethod("get", String.class)
+                        .invoke(null, "debug.compagnon.ask");
+                q = v == null ? "" : v.toString().trim();
+            } catch (Exception ignored) {
+                // not available
+            }
+            if (lastDebugAsk == null) lastDebugAsk = q;   // what was set before this visit does not count
+            else if (!q.isEmpty() && !q.equals(lastDebugAsk)) {
+                lastDebugAsk = q;
+                if (state == State.IDLE || state == State.SPEAKING) {
+                    stopSpeech();
+                    closeInfo();
+                    cancelAction();
+                    Bundle b = new Bundle();
+                    b.putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, new ArrayList<>(java.util.Collections.singletonList(q)));
+                    listener.onResults(b);
+                }
+            }
+            main.postDelayed(this, 1000);
+        }
+    };
+
     void onResume() {
+        if (service == null && bound) rebind();
+        main.removeCallbacks(debugAsk);
+        main.post(debugAsk);
         if (video != null) video.onResume();
         if (constellation != null) constellation.resume();
     }
 
     void onPause() {
+        main.removeCallbacks(debugAsk);
         if (video != null) video.onPause();
         if (constellation != null) constellation.pause();
         requestId++;
         if (recognizer != null) recognizer.cancel();
-        if (tts != null) tts.stop();
+        stopSpeech();
+        cancelAction();
+        closeInfo();
+        closeOverlays();
         partial.setText("");
         greetedThisVisit = false;
         setState(State.IDLE);
@@ -457,6 +980,11 @@ final class CompanionPanel {
                 send(MSG_HELLO, helloId, null);
             }
         }
+        @Override public void onBindingDied(ComponentName name) {
+            // The Compagnon app was updated or stopped: bind again so the card keeps working.
+            service = null;
+            main.post(CompanionPanel.this::rebind);
+        }
         @Override public void onServiceDisconnected(ComponentName name) {
             service = null;   // Android binds again by itself when the Compagnon comes back
             if (state == State.THINKING) {
@@ -465,6 +993,23 @@ final class CompanionPanel {
             }
         }
     };
+
+    private void rebind() {
+        if (bound) {
+            try {
+                activity.unbindService(connection);
+            } catch (IllegalArgumentException ignored) {
+                // already unbound
+            }
+            bound = false;
+        }
+        Intent i = new Intent().setComponent(new ComponentName(PKG, SERVICE));
+        try {
+            bound = activity.bindService(i, connection, Context.BIND_AUTO_CREATE);
+        } catch (SecurityException e) {
+            bound = false;
+        }
+    }
 
     private void bind() {
         Intent i = new Intent().setComponent(new ComponentName(PKG, SERVICE));
@@ -479,15 +1024,11 @@ final class CompanionPanel {
         }
     }
 
-    private boolean send(int what, int id, String text) {
+    private boolean send(int what, int id, Bundle data) {
         if (service == null) return false;
         Message m = Message.obtain(null, what, id, 0);
         m.replyTo = incoming;
-        if (text != null) {
-            Bundle b = new Bundle();
-            b.putString(KEY_TEXT, text);
-            m.setData(b);
-        }
+        if (data != null) m.setData(data);
         try {
             service.send(m);
             return true;
@@ -508,11 +1049,53 @@ final class CompanionPanel {
             }
             return true;
         }
-        if (msg.arg1 != requestId || state != State.THINKING) return true;   // stale answer
+        if (msg.arg1 != requestId) return true;   // stale answer
+        Bundle d = msg.getData() == null ? new Bundle() : msg.getData();
+        if (msg.what == MSG_SPEAK_END) {
+            if (serviceSpeaking) {
+                serviceSpeaking = false;
+                main.removeCallbacks(wordTick);
+                onSpeechFinished();
+            } else if (msg.arg1 == previewId && state == State.THINKING) {
+                setState(State.IDLE);
+            }
+            return true;
+        }
+        if (state != State.THINKING) return true;
         if (msg.what == MSG_ANSWER) {
             addBubble(text, Kind.BOT);
-            speak(text);
+            String panelJson = d.getString("panel");
+            if (panelJson != null) {
+                try {
+                    showInfo(new JSONObject(panelJson), d.getByteArray("image"));
+                } catch (org.json.JSONException ignored) {
+                    // a visual that does not parse is skipped
+                }
+            }
+            String action = d.getString("action");
+            if (action != null) {
+                try {
+                    proposeAction(new JSONObject(action));
+                } catch (org.json.JSONException ignored) {
+                    // idem
+                }
+            }
+            if (d.getString("voice_error") != null) addBubble(d.getString("voice_error"), Kind.ERROR);
+            if (d.getBoolean("service_speaks", false)) {
+                serviceSpeaking = true;
+                setState(State.SPEAKING);
+                main.removeCallbacks(wordTick);
+                main.post(wordTick);
+            } else {
+                speak(text);
+            }
         } else {
+            if (msg.arg1 == previewId) {
+                // That voice does not work (credit, name…): back to the TV's voice.
+                if (voiceScroll.getVisibility() == View.VISIBLE) chooseVoiceMark(VOICE_GOOGLE);
+                prefs().edit().putString("voice", VOICE_GOOGLE).apply();
+            }
+            previewId = -1;
             setState(State.IDLE);
             addBubble(text, Kind.ERROR);
         }
@@ -558,10 +1141,49 @@ final class CompanionPanel {
         if (state == State.SPEAKING) setState(State.IDLE);
     }
 
+    /** Stops whichever voice is speaking: the TV's or the Compagnon app's (OpenAI). */
+    private void stopSpeech() {
+        if (tts != null) tts.stop();
+        main.removeCallbacks(wordTick);
+        send(MSG_STOP, 0, null);
+        serviceSpeaking = false;
+        previewId = -1;
+    }
+
+    /**
+     * Back on the home screen (MainActivity.onBackPressed): closes what is open on the card, else goes to the
+     * card and listens. Only the home screen's own Back: nothing is caught in the other apps.
+     */
+    boolean onBack() {
+        if (pendingAction != null) {
+            cancelAction();
+            return true;
+        }
+        if (anyOverlay()) {
+            closeOverlays();
+            talk.requestFocus();
+            return true;
+        }
+        if (info.getVisibility() == View.VISIBLE) {
+            closeInfo();
+            return true;
+        }
+        View f = activity.getCurrentFocus();
+        if (f != null && f != talk && isInside(f, appsSide)) lastAppFocus = f;
+        greetedThisVisit = true;   // no greeting over the listening
+        talk.requestFocus();
+        if (state == State.IDLE || state == State.SPEAKING) onTalkPressed();
+        return true;
+    }
+
     private void onTalkPressed() {
+        if (pendingAction != null) {
+            runAction();
+            return;
+        }
         switch (state) {
             case SPEAKING:
-                if (tts != null) tts.stop();
+                stopSpeech();
                 setState(State.IDLE);
                 startListening();
                 break;
@@ -570,6 +1192,7 @@ final class CompanionPanel {
                 break;
             case THINKING:
                 requestId++;
+                stopSpeech();
                 setState(State.IDLE);
                 startListening();
                 break;
@@ -610,6 +1233,8 @@ final class CompanionPanel {
         i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1);
         i.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, activity.getPackageName());
         partial.setText("");
+        closeInfo();
+        cancelAction();
         setState(State.LISTENING);
         try {
             recognizer.startListening(i);
@@ -643,7 +1268,11 @@ final class CompanionPanel {
             addBubble(t.trim(), Kind.USER);
             setState(State.THINKING);
             int id = ++requestId;
-            if (!send(MSG_ASK, id, t.trim())) {
+            Bundle ask = new Bundle();
+            ask.putString(KEY_TEXT, t.trim());
+            ask.putString("voice", voice());
+            ask.putString("apps", appNames());
+            if (!send(MSG_ASK, id, ask)) {
                 setState(State.IDLE);
                 addBubble("L'appli Compagnon ne répond pas. Réessaie.", Kind.ERROR);
             }
