@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Night screen button (Compagnon home screen): a crescent moon and a small star. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="22dp" android:height="22dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M12,3c1.3,0 2.55,0.3 3.65,0.8C13.05,5.4 11.4,8.5 11.4,12s1.65,6.6 4.25,8.2C14.55,20.7 13.3,21 12,21c-4.95,0 -9,-4.05 -9,-9s4.05,-9 9,-9z" />
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M18,3l0.6,1.6 1.6,0.6 -1.6,0.6 -0.6,1.6 -0.6,-1.6 -1.6,-0.6 1.6,-0.6z" />
+</vector>

@@ -346,10 +346,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private final Runnable autoNight = new Runnable() {
         @Override public void run() {
             if (!resumed || companion == null) return;
-            java.util.Calendar cal = java.util.Calendar.getInstance();
-            int min = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE);
-            boolean late = min >= 23 * 60 + 30 || min < 5 * 60;
-            if (late && android.os.SystemClock.uptimeMillis() - lastKeyAt > 15 * 60_000L) {
+            // 30 minutes with no key while the home screen shows (any hour; an app in front is never covered)
+            if (android.os.SystemClock.uptimeMillis() - lastKeyAt > 30 * 60_000L) {
                 NightActivity.start(MainActivity.this);
                 return;
             }
@@ -905,6 +903,23 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
         if (companion != null && companion.video() != null) {
             btnWallpaper.setVisibility(View.VISIBLE);
             btnWallpaper.setOnClickListener(v -> WallpaperPicker.show(this, companion.video(), btnWallpaper));
+        }
+        if (companion != null) {
+            // Compagnon: the night screen at once, and the screen's light (day and night)
+            View btnNight = findViewById(R.id.btnNight), btnLight = findViewById(R.id.btnLight);
+            btnNight.setVisibility(View.VISIBLE);
+            btnNight.setOnClickListener(v -> NightActivity.start(this));
+            btnLight.setVisibility(View.VISIBLE);
+            btnLight.setOnClickListener(v -> LightPicker.show(this, companion, btnLight));
+            // the full date under the clock ("mardi 8 décembre 2026"): beside it, the buttons left it no room
+            if (!cfg.dateBelowClock) moveDateBelowClock();
+            android.widget.TextClock date = findViewById(R.id.date);
+            date.setSingleLine(true);
+            date.setEllipsize(null);
+            date.setLetterSpacing(0.03f);
+            date.setTextSize(13f);
+            date.setFormat12Hour("EEEE d MMMM yyyy");
+            date.setFormat24Hour("EEEE d MMMM yyyy");
         }
         addTopBarApps(cfg.topBarApps, cfg.launchActions);
         iconOnlyButtons = cfg.iconOnlyButtons;
@@ -1514,12 +1529,41 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
      * - a tile carried: arrows move it; Back (or OK) puts it down and the mode stays on for the next one.
      * Other keys (volume, Home) pass through; leaving the launcher ends the mode and saves.
      */
+    /**
+     * The remote's four colour keys, only while the home screen is in front (no key service, no accessibility):
+     * red YouTube, green Spotify, yellow the night screen, blue the Compagnon's 5 news of the day.
+     */
+    private boolean colorKey(KeyEvent e) {
+        int code = e.getKeyCode();
+        if (code < KeyEvent.KEYCODE_PROG_RED || code > KeyEvent.KEYCODE_PROG_BLUE) return false;
+        if (e.getAction() != KeyEvent.ACTION_UP || e.isCanceled()) return true;
+        switch (code) {
+            case KeyEvent.KEYCODE_PROG_RED: launchPackage("com.google.android.youtube.tv"); break;
+            case KeyEvent.KEYCODE_PROG_GREEN: launchPackage("com.spotify.tv.android"); break;
+            case KeyEvent.KEYCODE_PROG_YELLOW: NightActivity.start(this); break;
+            default: companion.dailyBrief(); break;
+        }
+        return true;
+    }
+
+    private void launchPackage(String pkg) {
+        Intent i = getPackageManager().getLeanbackLaunchIntentForPackage(pkg);
+        if (i == null) i = getPackageManager().getLaunchIntentForPackage(pkg);
+        if (i == null) return;
+        try {
+            startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (RuntimeException ignored) {
+            // not installed any more
+        }
+    }
+
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         lastKeyAt = android.os.SystemClock.uptimeMillis();
         // A real key, not onUserInteraction: that also runs when the firmware starts Live TV over Home at power-on.
         if (event.getAction() == KeyEvent.ACTION_DOWN) HomeKeyService.keyOnHome();
         if (homeIgnoreChannelKeys && RemoteKeys.isChannelKey(event.getKeyCode())) return true;
+        if (companion != null && colorKey(event)) return true;
         if (companion != null && !reordering && openPopup == null && cardPrompt == null
                 && companion.dispatchKey(event, getCurrentFocus())) return true;
         // Vendor keys (TCL Netflix button, 4062) never reach the key services, only the focused window, so their

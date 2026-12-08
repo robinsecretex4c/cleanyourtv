@@ -47,6 +47,17 @@ final class ConstellationView extends TextureView implements TextureView.Surface
 
     void setMode(int m) { mode = m; }
 
+    /** Projected nodes for the texts' fibres: x, y, depth for ANCHORS nodes (view coordinates), and the camera. */
+    static final int ANCHORS = 16;
+    private final float[] published = new float[ANCHORS * 3 + 3];
+    private volatile boolean hasAnchors;
+    /** Copies the latest nodes into out (ANCHORS * 3 + 3: then yaw, dive 0..1, diving 0/1); false before the first frame. */
+    boolean anchors(float[] out) {
+        if (!hasAnchors) return false;
+        synchronized (published) { System.arraycopy(published, 0, out, 0, published.length); }
+        return true;
+    }
+
     /**
      * The part of the view the constellation lives in (the card, while the view itself stays full size so its
      * surface never has to be made again): it is centred and sized on this rectangle. Empty = the whole view.
@@ -125,9 +136,11 @@ final class ConstellationView extends TextureView implements TextureView.Surface
                 long now = SystemClock.uptimeMillis();
                 float dt = Math.min(0.05f, (now - last) / 1000f);
                 last = now;
-                if (now - propT > 1000) { propT = now; forced = debugMode(); }   // adb: setprop debug.compagnon.mode 0..3, to test the states
+                if (now - propT > 1000) { propT = now; forced = debugMode(); scene.forceDive = debugDive(); }   // adb: setprop debug.compagnon.mode 0..3, to test the states
                 scene.setFrame(frameL, frameT, frameR, frameB);
                 scene.frame(dt, forced >= 0 ? forced : mode, now - wordAt < 220, width, height);
+                synchronized (published) { scene.publish(published); }
+                hasAnchors = true;
                 EGL14.eglSwapBuffers(dpy, surf);
                 frames++;
                 if (now - fpsT >= 5000) {
@@ -143,6 +156,17 @@ final class ConstellationView extends TextureView implements TextureView.Surface
             EGL14.eglDestroySurface(dpy, surf);
             EGL14.eglDestroyContext(dpy, ctx);
             EGL14.eglTerminate(dpy);
+        }
+    }
+
+    /** adb: setprop debug.compagnon.dive 1 (dive now) / 0 (back out) / "" (on its own): to test the dives. */
+    private static int debugDive() {
+        try {
+            Object o = Class.forName("android.os.SystemProperties").getMethod("get", String.class).invoke(null, "debug.compagnon.dive");
+            String v = o == null ? "" : o.toString().trim();
+            return v.isEmpty() ? -1 : Integer.parseInt(v);
+        } catch (Exception e) {
+            return -1;
         }
     }
 
@@ -206,6 +230,12 @@ final class ConstellationView extends TextureView implements TextureView.Surface
         float t, since, wave, flash, cutT = 5, v;
         int state = -1, shot;
         final float[] cam = {0, .35f, 1, 0, 0};
+        // dives (idle only): every minute or two the camera goes into the network for ~25 s, and the second
+        // ring of fibres and a few mathematical curves (torus knot, rose, spiral) show up inside
+        float dive, diveT = 20;
+        boolean diveOn;
+        int forceDive = -1;
+        int[] ea2 = new int[0], eb2 = new int[0];
         // GL
         int lineProg, pointProg, lPos, lCol, pPos, pCol, pSize;
         final FloatBuffer lines, points;
@@ -221,11 +251,19 @@ final class ConstellationView extends TextureView implements TextureView.Surface
         float fx() { return FW > 0 ? FX : 0; }
         float fy() { return FH > 0 ? FY : 0; }
         final float[] tmp = new float[3];
+        /** How far the camera is from the core (2.67 = outside, as always; less = flying into the network), and
+         *  how visible the last projected point is (0 = behind or right against the camera). */
+        static final float FAR = 2.6667f;
+        float camD = FAR, camX, camY, near = 1;
+        float[] nf;
+        // idle camera: slow, smooth changes of angle (ease in and out), a pause between two
+        float yawA, yawB, pitA, pitB, zoomA = 1, zoomB = 1, moveT, moveDur = 1, holdT = 3;
+        boolean idleCam;
 
         Scene(int n) {
             N = n;
             bx = new float[N]; by = new float[N]; bz = new float[N]; sz = new float[N]; hair = new float[N]; hl = new float[N];
-            px = new float[N]; py = new float[N]; pk = new float[N]; col = new int[N];
+            px = new float[N]; py = new float[N]; pk = new float[N]; col = new int[N]; nf = new float[N];
             int[][] shells = {{20, Math.round(N * .12f)}, {55, Math.round(N * .33f)}, {93, 0}};
             shells[2][1] = N - shells[0][1] - shells[1][1];
             int i = 0;
@@ -241,22 +279,25 @@ final class ConstellationView extends TextureView implements TextureView.Surface
                 }
             }
             // 3 nearest neighbours each, plus long fibres from the core
-            int max = N * 3 + 16, c = 0;
-            int[] a = new int[max], b = new int[max];
+            int max = N * 3 + 16, c = 0, c2 = 0;
+            int[] a = new int[max], b = new int[max], a2 = new int[N * 3], b2 = new int[N * 3];
             java.util.HashSet<Long> seen = new java.util.HashSet<>();
             float[] dist = new float[N];
             for (i = 0; i < N; i++) {
                 for (int j = 0; j < N; j++) dist[j] = j == i ? Float.MAX_VALUE : sq(bx[i] - bx[j]) + sq(by[i] - by[j]) + sq(bz[i] - bz[j]);
-                for (int k = 0; k < 3; k++) {
+                for (int k = 0; k < 6; k++) {
                     int best = 0;
                     for (int j = 1; j < N; j++) if (dist[j] < dist[best]) best = j;
                     dist[best] = Float.MAX_VALUE;
                     long key = Math.min(i, best) * 100000L + Math.max(i, best);
-                    if (seen.add(key)) { a[c] = i; b[c] = best; c++; }
+                    if (!seen.add(key)) continue;
+                    if (k < 3) { a[c] = i; b[c] = best; c++; }
+                    else if (c2 < a2.length) { a2[c2] = i; b2[c2] = best; c2++; }   // revealed by the dives
                 }
             }
             for (int k = 0; k < 16 && c < max; k++) { a[c] = k % shells[0][1]; b[c] = N - 1 - k * 3; c++; }
             E = c; ea = a; eb = b; es = new float[E];
+            ea2 = java.util.Arrays.copyOf(a2, c2); eb2 = java.util.Arrays.copyOf(b2, c2);
             for (i = 0; i < E; i++) es[i] = rnd.nextFloat() * 100;
             for (i = 0; i < K; i++) { src[i] = rnd.nextInt(N); slot[i] = -1; }
             for (float[] l : loose) l[2] = -1;
@@ -296,23 +337,46 @@ final class ConstellationView extends TextureView implements TextureView.Surface
         void line(float x0, float y0, float x1, float y1, float[] c, float a) {
             if (a <= 0.004f || lines.remaining() < 12) return;
             a = Math.min(a, 1);
-            float r = c[0] * a, g = c[1] * a, b = c[2] * a;
-            lines.put(x0 / W * 2 - 1).put(1 - y0 / H * 2).put(r).put(g).put(b).put(a * 0.85f);
-            lines.put(x1 / W * 2 - 1).put(1 - y1 / H * 2).put(r).put(g).put(b).put(a * 0.85f);
+            float a0 = a * fade(x0, y0), a1 = a * fade(x1, y1);
+            if (a0 <= 0.004f && a1 <= 0.004f) return;
+            lines.put(x0 / W * 2 - 1).put(1 - y0 / H * 2).put(c[0] * a0).put(c[1] * a0).put(c[2] * a0).put(a0 * 0.85f);
+            lines.put(x1 / W * 2 - 1).put(1 - y1 / H * 2).put(c[0] * a1).put(c[1] * a1).put(c[2] * a1).put(a1 * 0.85f);
             lineCount += 2;
         }
         void point(float x, float y, float size, float[] c, float a) {
             if (a <= 0.004f || points.remaining() < 7) return;
-            a = Math.min(a, 1);
+            a = Math.min(a, 1) * fade(x, y);
+            if (a <= 0.004f) return;
             points.put(x / W * 2 - 1).put(1 - y / H * 2).put(c[0] * a).put(c[1] * a).put(c[2] * a).put(a * 0.8f).put(size);
             pointCount++;
         }
+        /** 1 inside, melting to 0 towards the frame's edge (an ellipse): the network never shows a cut edge. */
+        float fade(float x, float y) {
+            float dx = (x - cx) / (fw() * 0.5f), dy = (y - cy) / (fh() * 0.5f);
+            float d = (float) Math.sqrt(dx * dx + dy * dy);
+            if (d <= 0.72f) return 1;
+            if (d >= 1.08f) return 0;
+            float k = (d - 0.72f) / 0.36f;
+            return 1 - k * k * (3 - 2 * k);
+        }
+
+        /** Nodes for the texts' fibres (outer shell, spread round), then the camera's yaw, the dive and its target. */
+        void publish(float[] out) {
+            int step = Math.max(1, N / ConstellationView.ANCHORS);
+            for (int j = 0; j < ConstellationView.ANCHORS; j++) {
+                int i = (j * step + step / 2) % N;
+                out[3 * j] = px[i]; out[3 * j + 1] = py[i]; out[3 * j + 2] = pk[i] * fade(px[i], py[i]);
+            }
+            int o = ConstellationView.ANCHORS * 3;
+            out[o] = cam[0]; out[o + 1] = ease(clamp(dive, 0, 1)); out[o + 2] = diveOn ? 1 : 0;
+        }
+
         /** A bundle of fibres between two points: quadratic curves that wave and spread apart. */
         void strand(float ax, float ay, float bx2, float by2, float seed, float amp, float a, float[] c, int n) {
             float mx = (ax + bx2) / 2, my = (ay + by2) / 2, dx = bx2 - ax, dy = by2 - ay, L = (float) Math.hypot(dx, dy);
             if (L < 0.5f) return;
             for (int k = 0; k < n; k++) {
-                float o = noise(t * 0.8f + k * 2.1f, seed + k * 13) * amp * L + (k - (n - 1) / 2f) * 1.5f;
+                float o = noise(t * (state == IDLE ? 0.3f : 0.8f) + k * 2.1f, seed + k * 13) * amp * L + (k - (n - 1) / 2f) * 1.5f;
                 float qx = mx - dy / L * o, qy = my + dx / L * o, alpha = a * (k == 0 ? 1 : 0.5f);
                 float lx = ax, ly = ay;
                 for (int s = 1; s <= 4; s++) {
@@ -327,17 +391,24 @@ final class ConstellationView extends TextureView implements TextureView.Surface
         void proj(float x, float y, float z) {
             float X = x * cY + z * sY, Z = -x * sY + z * cY, Y = y * cP - Z * sP;
             Z = y * sP + Z * cP;
-            float k = 1.6f / (1.6f + Z * 0.6f), qx = X * k, qy = Y * k;
+            X -= camX; Y -= camY;
+            // perspective from a camera at camD in front of the core: the same picture as before at FAR; closer,
+            // the network comes up round the camera and what passes behind it fades out
+            float depth = camD + Z;
+            near = clamp((depth - 0.16f) / 0.5f, 0, 1);
+            float k = FAR / Math.max(0.16f, depth), qx = X * k, qy = Y * k;
+            k = Math.min(k, 3.2f);
             tmp[0] = cx + (qx * cR - qy * sR) * U;
             tmp[1] = cy + (qx * sR + qy * cR) * U;
             tmp[2] = k;
         }
         float lx0, ly0; boolean pen;
         void polyStart() { pen = false; }
+        float nearPrev = 1;
         void polyTo(float x, float y, float z, float[] c, float a) {
             proj(x, y, z);
-            if (pen) line(lx0, ly0, tmp[0], tmp[1], c, a);
-            lx0 = tmp[0]; ly0 = tmp[1]; pen = true;
+            if (pen) line(lx0, ly0, tmp[0], tmp[1], c, a * Math.min(near, nearPrev));
+            lx0 = tmp[0]; ly0 = tmp[1]; pen = true; nearPrev = near;
         }
 
         // ---- the eye (screen units, x -1..1)
@@ -394,15 +465,34 @@ final class ConstellationView extends TextureView implements TextureView.Surface
             v = mode == LISTEN || mode == SPEAK ? voice(t) : 0;
             if (mode == SPEAK && word) v = Math.max(v, 0.9f);
             float[][] shots = SHOTS[mode];
+            if (mode == IDLE) {
+                idleCamera(dt);
+            } else {
+                idleCam = false;
+            }
             cutT -= dt;
-            if (cutT <= 0) {
+            if (mode != IDLE && cutT <= 0) {
                 shot = (shot + 1) % shots.length; cutT = mode == IDLE ? 4 + rnd.nextFloat() * 3 : 3 + rnd.nextFloat() * 2; flash = 1;
                 float[] s = shots[shot]; cam[0] = s[0] + t * 0.08f; cam[1] = s[1]; cam[2] = s[2] * 0.9f; cam[3] = s[3];
             }
+            if (mode == IDLE) {
+                diveT -= dt;
+                if (diveT <= 0) { diveOn = !diveOn; diveT = diveOn ? 22 + rnd.nextFloat() * 10 : 70 + rnd.nextFloat() * 60; }
+            } else if (diveOn) {
+                diveOn = false; diveT = 40;
+            }
+            if (forceDive >= 0 && (forceDive == 1) != diveOn) { diveOn = forceDive == 1; diveT = diveOn ? 30 : 90; }
+            // into the network in about 10 s, out again the same way
+            dive = clamp(dive + (diveOn ? dt : -dt) / 10f, 0, 1);
+            float dvv = ease(dive);
+            camD = mix(FAR, 0.42f, dvv);
+            camX = 0.14f * dvv; camY = -0.08f * dvv;   // beside the core, between the nodes
             float[] s = shots[shot];
-            float k = Math.min(1, dt * 1.4f), spin = mode == IDLE ? .1f : mode == LISTEN ? .05f : mode == THINK ? .16f : .1f;
-            cam[0] = mix(cam[0], s[0] + t * spin, k); cam[1] = mix(cam[1], s[1] + 0.05f * (float) Math.sin(t * .4), k);
-            cam[2] = mix(cam[2], s[2] + 0.03f * (float) Math.sin(t * .6) + v * 0.05f, k * 0.8f); cam[3] = mix(cam[3], s[3], k); cam[4] = mix(cam[4], s[4], k);
+            if (mode != IDLE) {
+                float k = Math.min(1, dt * 1.4f), spin = mode == LISTEN ? .05f : mode == THINK ? .16f : .1f;
+                cam[0] = mix(cam[0], s[0] + t * spin, k); cam[1] = mix(cam[1], s[1], k);
+                cam[2] = mix(cam[2], s[2] + v * 0.05f, k * 0.8f); cam[3] = mix(cam[3], s[3], k); cam[4] = mix(cam[4], s[4], k);
+            }
             flash = Math.max(0, flash - dt * 3);
             if (mode == LISTEN || mode == SPEAK) { wave += dt * (mode == SPEAK ? 1.4f : 0.9f); if (wave > 1.4f) wave = 0; }
             for (int i = 0; i < K; i++) {
@@ -417,6 +507,72 @@ final class ConstellationView extends TextureView implements TextureView.Surface
             build(mode);
             draw();
         }
+        /**
+         * At rest (home widget, night screen): the camera only changes its angle now and then, slowly and
+         * smoothly (eased in and out over 9 to 14 s, then a pause of 4 to 8 s); no cuts, no shaking. While it
+         * is inside the network it holds still and only drifts.
+         */
+        void idleCamera(float dt) {
+            if (!idleCam) {   // just came back to rest: start from where the camera is
+                idleCam = true;
+                yawA = yawB = cam[0]; pitA = pitB = cam[1]; zoomA = zoomB = cam[2];
+                moveT = moveDur = 1; holdT = 2;
+            }
+            if (moveT < moveDur) {
+                moveT = Math.min(moveDur, moveT + dt);
+            } else if (!diveOn && (holdT -= dt) <= 0) {
+                yawA = yawB; pitA = pitB; zoomA = zoomB;
+                yawB = yawA + (rnd.nextBoolean() ? 1 : -1) * (0.45f + rnd.nextFloat() * 0.6f);
+                pitB = -0.12f + rnd.nextFloat() * 0.6f;
+                zoomB = 0.96f + rnd.nextFloat() * 0.14f;
+                moveT = 0; moveDur = 9 + rnd.nextFloat() * 5; holdT = 4 + rnd.nextFloat() * 4;
+            }
+            float k = moveT / moveDur;
+            k = k * k * k * (k * (k * 6 - 15) + 10);   // smootherstep: no jolt at either end
+            cam[0] = mix(yawA, yawB, k) + (diveOn ? 0 : 0);
+            cam[1] = mix(pitA, pitB, k);
+            cam[2] = mix(zoomA, zoomB, k);
+            cam[3] = mix(cam[3], 0, Math.min(1, dt));
+            cam[4] = mix(cam[4], 0, Math.min(1, dt));
+            flash = 0;
+        }
+
+        /** Inside the network: the second ring of fibres, and slow mathematical curves through the core. */
+        void dive(float dv, float baseA) {
+            for (int e = 0; e < ea2.length; e++) {
+                int a = ea2[e], b = eb2[e];
+                float depth = (pk[a] + pk[b]) / 2;
+                strand(px[a], py[a], px[b], py[b], e * 3.7f, 0.05f, baseA * 0.75f * dv * (0.4f + 0.6f * Math.min(depth, 1.6f)) * Math.min(nf[a], nf[b]), e % 3 == 0 ? MAG : e % 3 == 1 ? ICE : WHITE, 1);
+            }
+            float rot = t * 0.07f;
+            // torus knot (2, 3)
+            float lx = 0, ly = 0;
+            for (int i = 0; i <= 150; i++) {
+                double u = i / 150.0 * Math.PI * 2;
+                float r = 0.42f + 0.14f * (float) Math.cos(3 * u);
+                float x = r * (float) Math.cos(2 * u + rot), z = r * (float) Math.sin(2 * u + rot), y = 0.16f * (float) Math.sin(3 * u);
+                proj(x, y, z);
+                if (i > 0) line(lx, ly, tmp[0], tmp[1], ICE, 0.32f * dv * Math.min(tmp[2], 1.5f) * near);
+                lx = tmp[0]; ly = tmp[1];
+            }
+            // a rose of seven petals, tilted
+            for (int i = 0; i <= 180; i++) {
+                double u = i / 180.0 * Math.PI * 2;
+                float r = 0.16f + 0.4f * (float) Math.abs(Math.cos(3.5 * u + t * 0.05f));
+                float x = r * (float) Math.cos(u - rot), y = r * (float) Math.sin(u - rot) * 0.35f, z = r * (float) Math.sin(u - rot) * 0.9f;
+                proj(x, y, z);
+                if (i > 0) line(lx, ly, tmp[0], tmp[1], MAG, 0.24f * dv * Math.min(tmp[2], 1.5f) * near);
+                lx = tmp[0]; ly = tmp[1];
+            }
+            // golden spiral out of the core
+            for (int i = 0; i <= 120; i++) {
+                float u = i / 120f, ang = u * 12.5f + rot * 2, r = 0.03f + 0.62f * u * u;
+                proj(r * (float) Math.cos(ang), (u - 0.5f) * 0.25f, r * (float) Math.sin(ang));
+                if (i > 0) line(lx, ly, tmp[0], tmp[1], WHITE, 0.2f * dv * (1 - u * 0.6f) * Math.min(tmp[2], 1.5f) * near);
+                lx = tmp[0]; ly = tmp[1];
+            }
+        }
+
         void spawnLoose() {
             for (float[] l : loose) if (l[2] < 0) { int e = rnd.nextInt(E); l[0] = ea[e]; l[1] = eb[e]; l[2] = 0; l[3] = rnd.nextFloat() * .5f - .25f; l[4] = -.05f - rnd.nextFloat() * .25f; l[5] = rnd.nextFloat() * 100; return; }
         }
@@ -433,6 +589,7 @@ final class ConstellationView extends TextureView implements TextureView.Surface
             float close = cam[4];
             // a wide card (unfolded while talking): the camera steps back a little to keep the whole network in
             float wide = clamp((fw() / fh() - 0.65f) / 1.2f, 0, 1);
+            float dv = ease(clamp(dive, 0, 1));
             U = Math.min(fw(), fh()) * 0.44f * (1 - 0.22f * wide) * cam[2] * (1 + close * 0.55f);
             cx = fx() + fw() / 2; cy = fy() + fh() / 2;
             cY = (float) Math.cos(cam[0]); sY = (float) Math.sin(cam[0]); cP = (float) Math.cos(cam[1]); sP = (float) Math.sin(cam[1]);
@@ -446,7 +603,7 @@ final class ConstellationView extends TextureView implements TextureView.Surface
                     x += x / r * push; y += y / r * push; z += z / r * push;
                     x += noise(t * 6, bx[i] * 9) * v * 0.015f; y += noise(t * 6, by[i] * 9) * v * 0.015f;
                 }
-                proj(x, y, z); px[i] = tmp[0]; py[i] = tmp[1]; pk[i] = tmp[2];
+                proj(x, y, z); px[i] = tmp[0]; py[i] = tmp[1]; pk[i] = tmp[2]; nf[i] = near;
             }
             float SU = Math.min(U * (0.78f + close * 0.35f) / (1 + close * 0.55f) * (1 + close * 0.4f), fw() * 0.43f);
             if (mode == THINK) eye(t);
@@ -466,13 +623,14 @@ final class ConstellationView extends TextureView implements TextureView.Surface
             for (int e = 0; e < E; e++) {
                 int a = ea[e], b = eb[e];
                 float depth = (pk[a] + pk[b]) / 2, blur = clamp((1.05f - depth) * 3, 0, 1);
-                float al = baseA * (0.45f + 0.55f * depth) * (1 - blur * 0.45f);
+                float al = baseA * (0.45f + 0.55f * Math.min(depth, 1.6f)) * (1 - blur * 0.45f) * Math.min(nf[a], nf[b]);
                 if (waves) {
                     float r = ((float) Math.sqrt(bx[a] * bx[a] + by[a] * by[a] + bz[a] * bz[a]) + (float) Math.sqrt(bx[b] * bx[b] + by[b] * by[b] + bz[b] * bz[b])) / 2;
                     al += (float) Math.exp(-sq(r - wave) / 0.02f) * (mode == SPEAK ? 0.3f + v * 0.5f : 0.5f);
                 }
-                strand(px[a], py[a], px[b], py[b], es[e], 0.06f + (mode == IDLE ? 0.04f : 0) + active * (1 - active) * 1.2f, al, PAL[col[a]], blur > .6f ? 1 : strands);
+                strand(px[a], py[a], px[b], py[b], es[e], (mode == IDLE ? 0.035f : 0.06f) + active * (1 - active) * 1.2f, al, PAL[col[a]], blur > .6f ? 1 : strands);
             }
+            if (dv > 0.02f) dive(dv, baseA);
             // the eye's threads
             for (int e = 0; e < sea.length; e++) {
                 int a = sea[e], b = seb[e];
@@ -500,26 +658,26 @@ final class ConstellationView extends TextureView implements TextureView.Surface
             }
             // filaments
             for (int i = 0; i < N; i++) {
-                float a = hair[i] + noise(t * 0.6f, bx[i] * 30) * 0.8f, L = hl[i] * U * pk[i] * (1 + (waves ? v : 0));
-                line(px[i], py[i], px[i] + (float) Math.cos(a) * L, py[i] + (float) Math.sin(a) * L, PAL[col[i]], 0.24f * pk[i]);
+                float a = hair[i] + noise(t * (mode == IDLE ? 0.2f : 0.6f), bx[i] * 30) * 0.8f, L = hl[i] * U * Math.min(pk[i], 1.6f) * (1 + (waves ? v : 0));
+                line(px[i], py[i], px[i] + (float) Math.cos(a) * L, py[i] + (float) Math.sin(a) * L, PAL[col[i]], 0.24f * Math.min(pk[i], 1.4f) * nf[i]);
             }
             // nodes
             for (int i = 0; i < N; i++) {
-                float blur = clamp((1.05f - pk[i]) * 3, 0, 1), r = (sz[i] + (mode == SPEAK ? v * 0.8f : 0)) * pk[i] * 2.6f * (1 + blur * 1.6f);
+                float blur = clamp((1.05f - pk[i]) * 3, 0, 1), r = (sz[i] + (mode == SPEAK ? v * 0.8f : 0)) * Math.min(pk[i], 2.2f) * 2.6f * (1 + blur * 1.6f);
                 float a = clamp((0.35f + 0.65f * pk[i] * (0.6f + 0.4f * (float) Math.sin(t * 2 + bx[i] * 20))) * (1 - blur * 0.55f) * (1 - active * 0.3f), 0, 1);
-                point(px[i], py[i], r * 3, PAL[col[i]], a);
+                point(px[i], py[i], r * 3, PAL[col[i]], a * nf[i]);
             }
             for (int i = 0; i < K; i++) if (sw[i] > 0.05f) point(sx[i], sy[i], 6, PAL[col[src[i]]], sw[i]);
             for (float[] p : sparks) {
                 if (p[3] < 0) continue;
                 int a = (int) p[1], b = (int) p[2];
                 float ax = p[0] > 0 ? sx[a] : px[a], ay = p[0] > 0 ? sy[a] : py[a], bx2 = p[0] > 0 ? sx[b] : px[b], by2 = p[0] > 0 ? sy[b] : py[b];
-                float al = (float) Math.sin(Math.PI * p[3]);
+                float al = (float) Math.sin(Math.PI * p[3]) * Math.min(nf[a], nf[b]);
                 point(mix(ax, bx2, p[3]), mix(ay, by2, p[3]), 16, ICE, al * 0.6f);
                 point(mix(ax, bx2, p[3]), mix(ay, by2, p[3]), 6, WHITE, al);
             }
             // the core, which pulses with the voice
-            float core = (1 - active) * (mode == THINK ? 0.6f : 1);
+            float core = (1 - active) * (mode == THINK ? 0.6f : 1) * (1 - 0.75f * ease(dive));
             if (core > 0.02f) { proj(0, 0, 0); float r = U * (0.07f + v * 0.07f + 0.01f * (float) Math.sin(t * 2));
                 point(tmp[0], tmp[1], r * 6, ICE, 0.5f * core); point(tmp[0], tmp[1], r * 2.4f, WHITE, 0.95f * core); }
             if (flash > 0) line(fx(), fy() + fh() * (1 - flash), fx() + fw(), fy() + fh() * (1 - flash), WHITE, flash * 0.8f);

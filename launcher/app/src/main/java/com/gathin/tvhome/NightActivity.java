@@ -37,7 +37,7 @@ import java.util.Locale;
 
 /**
  * Night screen and alarm clock of the Compagnon (NightAlarm). Three moments:
- * - NIGHT: almost black, a small constellation breathing very dimly, the time, the next alarm and the weather
+ * - NIGHT: almost black, a constellation breathing very dimly, whose fibres weave the texts (WireClock), the time, the next alarm and the weather
  *   small and dark grey; the panel backlight is very low (picture_backlight, through the Compagnon app). Any key
  *   only wakes the screen: it closes the night screen and goes back to the home screen.
  * - DAWN: from 5 minutes before the alarm, the constellation and the text brighten little by little.
@@ -55,7 +55,10 @@ public class NightActivity extends Activity {
     private static final int MSG_WEATHER = 6, MSG_WEATHER_RESULT = 13;
     /** To the Compagnon: arg2 = backlight 0-100, 1000 + ‰ of the day's backlight, or -1 for the day's again. */
     static final int MSG_BACKLIGHT = 7;
-    private static final int NIGHT_BACKLIGHT = 8;
+    /** The night's backlight (LightPicker, 8 by default). */
+    static int nightBacklight(Context c) {
+        return NightAlarm.prefs(c).getInt("nuit", 8);
+    }
     private int sentBacklight = Integer.MIN_VALUE;
     private WireClock wire;
     private TextView dateLabel;
@@ -65,7 +68,8 @@ public class NightActivity extends Activity {
     /** The woven clock follows the (invisible) clock text, and its fibres start at the constellation's heart. */
     private void placeWire() {
         if (wire == null || texts.getWidth() == 0) return;
-        wire.setHub(constellation.getLeft() + constellation.getWidth() / 2f, constellation.getTop() + constellation.getHeight() / 2f);
+        float h = root.getHeight();
+        constellation.setFrame(dp(40), h / 2 - dp(250), dp(40) + dp(440), h / 2 + dp(250), 0);
         wire.setOrigin(texts.getLeft() + clock.getLeft() + clock.getPaddingLeft(), texts.getTop() + clock.getTop() + clock.getBaseline());
         float in = dp(10);
         wire.setLineAnchors(new float[][]{
@@ -119,18 +123,10 @@ public class NightActivity extends Activity {
         }
         root = new FrameLayout(this);
         root.setBackgroundColor(0xFF000000);
+        // full screen: the network lives in a frame on the left (setFrame in placeWire) and melts into the black
+        // towards its edges, with no cut anywhere; its fibres reach the texts on the right
         constellation = new ConstellationView(this, 120);
-        FrameLayout.LayoutParams cp = new FrameLayout.LayoutParams(dp(380), dp(440), Gravity.CENTER_VERTICAL | Gravity.START);
-        cp.leftMargin = dp(70);
-        root.addView(constellation, cp);
-        // the constellation's square edges melt into the black: a round fade on top of it
-        View fadeEdge = new View(this);
-        android.graphics.drawable.GradientDrawable vignette = new android.graphics.drawable.GradientDrawable();
-        vignette.setGradientType(android.graphics.drawable.GradientDrawable.RADIAL_GRADIENT);
-        vignette.setGradientRadius(dp(225));
-        vignette.setColors(new int[]{0x00000000, 0x00000000, 0xFF000000});
-        fadeEdge.setBackground(vignette);
-        root.addView(fadeEdge, new FrameLayout.LayoutParams(cp));
+        root.addView(constellation, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
@@ -173,8 +169,9 @@ public class NightActivity extends Activity {
         root.addOnLayoutChangeListener((v, l, t, r, b2, ol, ot, or, ob) -> placeWire());
         dateLabel.setAlpha(0f);
         row.setAlpha(0f);
-        dateLabel.animate().alpha(1f).setStartDelay(1100).setDuration(1400).start();
-        row.animate().alpha(1f).setStartDelay(1500).setDuration(1400).start();
+        wire.setSource(constellation);
+        wire.addFollower(dateLabel);
+        wire.addFollower(row);
         rowView = row;
         setContentView(root);
         tts = new TextToSpeech(getApplicationContext(), st -> main.post(() -> {
@@ -260,12 +257,12 @@ public class NightActivity extends Activity {
                 return;
             }
             float e = light();
-            constellation.setAlpha(0.26f + 0.74f * e);
+            constellation.setAlpha(0.3f + 0.7f * e);
             int col = grey(Math.round(46 + e * (236 - 46)));
             for (TextView t : new TextView[]{dateLabel, alarmLabel, weatherLabel, hint}) t.setTextColor(col);
             alarmIcon.setColor(col);
             weatherIcon.setColor(col);
-            wire.setColor(grey(Math.round(96 + e * (255 - 96))));
+            wire.setColor(grey(Math.round(80 + e * (255 - 80))));
             String hm = new SimpleDateFormat("HH:mm", Locale.FRANCE).format(new Date(now));
             clock.setText(hm);
             wire.setText(hm);
@@ -293,7 +290,7 @@ public class NightActivity extends Activity {
      * the day's value to put back). Night: very low; dawn: back up little by little; ringing: the day's.
      */
     private void backlight(float e) {
-        sendBacklight(e >= 1f ? -1 : e <= 0f ? NIGHT_BACKLIGHT : 1000 + Math.round(e * 1000));
+        sendBacklight(e >= 1f ? -1 : e <= 0f ? nightBacklight(this) : 1000 + Math.round(e * 1000));
     }
 
     private void sendBacklight(int v) {

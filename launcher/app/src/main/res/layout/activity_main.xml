@@ -374,6 +374,22 @@
                     android:nextFocusDown="@+id/grid" />
 
                 <TextView
+                    android:id="@+id/btnNight"
+                    style="@style/TopButtonIcon"
+                    android:visibility="gone"
+                    android:contentDescription="Mode nuit"
+                    android:drawableStart="@drawable/ic_night"
+                    android:nextFocusDown="@+id/grid" />
+
+                <TextView
+                    android:id="@+id/btnLight"
+                    style="@style/TopButtonIcon"
+                    android:visibility="gone"
+                    android:contentDescription="Luminosité"
+                    android:drawableStart="@drawable/ic_light"
+                    android:nextFocusDown="@+id/grid" />
+
+                <TextView
                     android:id="@+id/btnWallpaper"
                     style="@style/TopButtonIcon"
                     android:visibility="gone"

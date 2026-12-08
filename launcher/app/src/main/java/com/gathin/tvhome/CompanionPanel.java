@@ -62,6 +62,9 @@ final class CompanionPanel {
 
     // Protocole de CompanionService (com.robin.compagnon).
     private static final int MSG_HELLO = 1;
+    /** To the Compagnon: arg2 = the day's backlight, set for good (LightPicker). */
+    static final int MSG_BACKLIGHT_DAY = 8;
+    private static final int MSG_BRIEF = 9;
     private static final int MSG_ASK = 2;
     private static final int MSG_PREVIEW = 4;
     private static final int MSG_STOP = 5;
@@ -224,7 +227,7 @@ final class CompanionPanel {
         LinearLayout header = new LinearLayout(activity);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = text("Compagnon", 26, 0xFFFFFFFF, medium);
+        TextView title = text("Jarvis", 26, 0xFFFFFFFF, medium);
         header.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         status = text("", 12, 0xB3FFFFFF, medium);
         status.setLetterSpacing(0.14f);
@@ -271,7 +274,7 @@ final class CompanionPanel {
         constellation = new ConstellationView(activity, 200);
         panel.addView(constellation, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         talk.setText("");
-        talk.setContentDescription("Parler au Compagnon");
+        talk.setContentDescription("Parler à Jarvis");
         stage.addView(talk, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         errorLine = text("", 14, 0xFFFFD6D9, regular);
         errorLine.setGravity(Gravity.CENTER);
@@ -457,7 +460,7 @@ final class CompanionPanel {
         closeOverlays();
         String current = voice();
         View focus = null;
-        TextView head = text("Voix du Compagnon", 18, 0xFFFFFFFF, medium);
+        TextView head = text("Voix de Jarvis", 18, 0xFFFFFFFF, medium);
         head.setPadding(dp(6), 0, 0, dp(10));
         voiceList.addView(head);
         for (String[] v : VOICES) {
@@ -1004,6 +1007,33 @@ final class CompanionPanel {
         }
     }
 
+    /** A message to the Compagnon app with arg2 (the screen's light: NightActivity.MSG_BACKLIGHT, LightPicker). */
+    boolean sendArg(int what, int arg2) {
+        if (service == null) return false;
+        try {
+            service.send(Message.obtain(null, what, 0, arg2));
+            return true;
+        } catch (RemoteException e) {
+            return false;
+        }
+    }
+
+    /** Blue key: the Compagnon reads the day's 5 main news (kept 3 h by the app, so a second press costs nothing). */
+    void dailyBrief() {
+        if (state == State.LISTENING || state == State.THINKING) return;
+        if (state == State.SPEAKING) stopSpeech();
+        talk.requestFocus();
+        greetedThisVisit = true;
+        setState(State.THINKING);
+        int id = ++requestId;
+        Bundle b = new Bundle();
+        b.putString("voice", voice());
+        if (!send(MSG_BRIEF, id, b)) {
+            setState(State.IDLE);
+            addBubble("L'appli Compagnon ne répond pas. Réessaie.", Kind.ERROR);
+        }
+    }
+
     void onResume() {
         if (service == null && bound) rebind();
         dayBacklight();
@@ -1125,7 +1155,7 @@ final class CompanionPanel {
             }
             return true;
         }
-        android.util.Log.i("CompanionPanel", "reply what=" + msg.what + " id=" + msg.arg1 + "/" + requestId + " state=" + state);
+        android.util.Log.i("CompanionPanel", "reply what=" + msg.what + " id=" + msg.arg1 + "/" + requestId + " state=" + state + (msg.what == 11 && text != null ? " erreur=" + text : ""));
         if (msg.arg1 != requestId) return true;   // stale answer
         Bundle d = msg.getData() == null ? new Bundle() : msg.getData();
         if (msg.what == MSG_SPEAK_END) {
