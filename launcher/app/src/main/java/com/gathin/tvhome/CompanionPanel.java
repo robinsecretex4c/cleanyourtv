@@ -97,6 +97,9 @@ final class CompanionPanel {
     private boolean greetedThisVisit;
     private View lastAppFocus;
     private CompanionVideo video;
+    private ConstellationView constellation;
+    private TextView errorLine;
+    private final Runnable hideError = () -> { if (errorLine != null) errorLine.setVisibility(View.GONE); };
 
     /** The panel when the theme asks for it and the Compagnon app is installed; null otherwise (nothing changes). */
     static CompanionPanel attach(Activity activity) {
@@ -174,7 +177,7 @@ final class CompanionPanel {
     private View build() {
         panel = new LinearLayout(activity);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(26), dp(22), dp(22), dp(22));
+        panel.setPadding(0, 0, 0, 0);
         panel.setBackground(glass());
         panel.setElevation(dp(10));
         panel.setClipChildren(false);
@@ -189,6 +192,7 @@ final class CompanionPanel {
         status.setAllCaps(true);
         header.addView(status);
         panel.addView(header);
+        header.setVisibility(View.GONE);   // no text in the card: the constellation shows what the Compagnon does
 
         scroll = new ScrollView(activity);
         scroll.setFocusable(false);
@@ -201,11 +205,13 @@ final class CompanionPanel {
         LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
         sp.topMargin = dp(14);
         panel.addView(scroll, sp);
+        scroll.setVisibility(View.GONE);
 
         partial = text("", 17, 0x99FFFFFF, regular);
         partial.setGravity(Gravity.END);
         partial.setMinHeight(dp(26));
         panel.addView(partial);
+        partial.setVisibility(View.GONE);
 
         talk = new Button(activity);
         talk.setText("Parler");
@@ -228,9 +234,26 @@ final class CompanionPanel {
                 speak(greeting);
             }
         });
-        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(64));
-        tp.topMargin = dp(10);
-        panel.addView(talk, tp);
+        // The whole card: the constellation, the talk button over it (no text, a brighter rim when focused),
+        // and a short line at the bottom that only shows for an error.
+        FrameLayout stage = new FrameLayout(activity);
+        constellation = new ConstellationView(activity, 200);
+        stage.addView(constellation, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        talk.setText("");
+        talk.setContentDescription("Parler au Compagnon");
+        stage.addView(talk, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        errorLine = text("", 14, 0xFFFFD6D9, regular);
+        errorLine.setGravity(Gravity.CENTER);
+        errorLine.setPadding(dp(18), dp(8), dp(18), dp(8));
+        errorLine.setVisibility(View.GONE);
+        FrameLayout.LayoutParams ep = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
+        ep.bottomMargin = dp(16);
+        stage.addView(errorLine, ep);
+        stage.setClipToOutline(true);
+        stage.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override public void getOutline(View v, android.graphics.Outline o) { o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), dp(30)); }
+        });
+        panel.addView(stage, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         setState(State.IDLE);
         return panel;
@@ -257,12 +280,12 @@ final class CompanionPanel {
 
     private StateListDrawable talkBackground() {
         GradientDrawable on = new GradientDrawable();
-        on.setColor(0xFFFFFFFF);
-        on.setCornerRadius(dp(32));
+        on.setColor(0x0DFFFFFF);
+        on.setStroke(Math.max(2, dp(2)), 0xB3FFFFFF);
+        on.setCornerRadius(dp(30));
         GradientDrawable off = new GradientDrawable();
-        off.setColor(0x33FFFFFF);
-        off.setStroke(Math.max(1, dp(1)), 0x40FFFFFF);
-        off.setCornerRadius(dp(32));
+        off.setColor(0);
+        off.setCornerRadius(dp(30));
         StateListDrawable s = new StateListDrawable();
         s.addState(new int[]{android.R.attr.state_focused}, on);
         s.addState(new int[]{}, off);
@@ -282,6 +305,12 @@ final class CompanionPanel {
     private enum Kind { USER, BOT, ERROR }
 
     private void addBubble(String s, Kind kind) {
+        if (kind == Kind.ERROR && errorLine != null) {
+            errorLine.setText(s);
+            errorLine.setVisibility(View.VISIBLE);
+            main.removeCallbacks(hideError);
+            main.postDelayed(hideError, 9000);
+        }
         TextView tv = text(s, kind == Kind.ERROR ? 15 : 18,
                 kind == Kind.ERROR ? 0xFFFFD6D9 : 0xFFF4F4F4, regular);
         tv.setIncludeFontPadding(true);
@@ -315,11 +344,13 @@ final class CompanionPanel {
 
     private void setState(State s) {
         state = s;
+        if (constellation != null) constellation.setMode(s == State.LISTENING ? ConstellationView.LISTEN
+                : s == State.THINKING ? ConstellationView.THINK : s == State.SPEAKING ? ConstellationView.SPEAK : ConstellationView.IDLE);
         switch (s) {
-            case LISTENING: talk.setText("J'écoute…  (OK pour finir)"); status.setText("Je t'écoute"); break;
-            case THINKING: talk.setText("Je réfléchis…"); status.setText("Je réfléchis"); break;
-            case SPEAKING: talk.setText("OK pour m'interrompre"); status.setText("Je parle"); break;
-            default: talk.setText("Parler"); status.setText(bound ? "OK pour parler" : "");
+            case LISTENING: status.setText("Je t'écoute"); break;
+            case THINKING: status.setText("Je réfléchis"); break;
+            case SPEAKING: status.setText("Je parle"); break;
+            default: status.setText(bound ? "OK pour parler" : "");
         }
     }
 
@@ -385,10 +416,12 @@ final class CompanionPanel {
 
     void onResume() {
         if (video != null) video.onResume();
+        if (constellation != null) constellation.resume();
     }
 
     void onPause() {
         if (video != null) video.onPause();
+        if (constellation != null) constellation.pause();
         requestId++;
         if (recognizer != null) recognizer.cancel();
         if (tts != null) tts.stop();
@@ -499,6 +532,10 @@ final class CompanionPanel {
             ttsReady = lang != TextToSpeech.LANG_MISSING_DATA && lang != TextToSpeech.LANG_NOT_SUPPORTED;
             tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
                 @Override public void onStart(String id) {}
+                @Override public void onRangeStart(String id, int start, int end, int frame) {
+                    ConstellationView c = constellation;
+                    if (c != null) c.onWord();
+                }
                 @Override public void onDone(String id) { main.post(CompanionPanel.this::onSpeechFinished); }
                 @Override public void onError(String id) { main.post(CompanionPanel.this::onSpeechFinished); }
                 @Override public void onStop(String id, boolean interrupted) {
