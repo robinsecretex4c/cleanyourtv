@@ -27,6 +27,8 @@
          No INTERNET: the questions go to com.robin.compagnon, which holds the API key. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="com.robin.compagnon.permission.ASK" />
+    <!-- Compagnon alarm clock and night screen (NightAlarm, NightActivity): set the alarm again after a reboot. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <!-- Android 11+ package visibility: lets the launcher list the TV apps it shows as tiles, and the
          apps that declare a module card (docs/specs/card.md). -->
@@ -200,6 +202,22 @@
         </activity>
 
         <!-- The same clock, started by Home itself after home_idle_clock_minutes without input. -->
+        <!-- Compagnon night screen and alarm (NightAlarm): started by the alarm, by "bonne nuit" or the card menu. -->
+        <activity
+            android:name=".NightActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:screenOrientation="landscape"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+        <receiver
+            android:name=".NightReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
         <activity
             android:name=".ClockActivity"
             android:exported="false"

@@ -339,6 +339,23 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     private boolean reordering;
     /** The Compagnon side panel (CompanionPanel), or null when the theme does not ask for it. */
     private CompanionPanel companion;
+    /** True while the home screen is in front (NightReceiver only turns the screen off over Home). */
+    static volatile boolean homeInFront;
+    private long lastKeyAt;
+    /** Compagnon: from 23:30 to 5:00, after 15 minutes on the home screen without a key, the night screen. */
+    private final Runnable autoNight = new Runnable() {
+        @Override public void run() {
+            if (!resumed || companion == null) return;
+            java.util.Calendar cal = java.util.Calendar.getInstance();
+            int min = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE);
+            boolean late = min >= 23 * 60 + 30 || min < 5 * 60;
+            if (late && android.os.SystemClock.uptimeMillis() - lastKeyAt > 15 * 60_000L) {
+                NightActivity.start(MainActivity.this);
+                return;
+            }
+            getWindow().getDecorView().postDelayed(this, 60_000);
+        }
+    };
     /** Times the tiles were rebuilt at the panel's narrower width (at most twice, see the grid layout listener). */
     private int companionTileResets;
     /** Key of the tile being carried in reorder mode, or null. */
@@ -1130,6 +1147,14 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     @Override
     protected void onResume() {
         super.onResume();
+        homeInFront = true;
+        if (companion != null) {
+            NightActivity.restoreBacklight(this);   // in case the night screen did not get to do it
+            NightAlarm.schedule(this);
+            lastKeyAt = android.os.SystemClock.uptimeMillis();
+            getWindow().getDecorView().removeCallbacks(autoNight);
+            getWindow().getDecorView().postDelayed(autoNight, 60_000);
+        }
         if (companion != null) companion.onResume();
         resumed = true;
         inFront = true;
@@ -1348,6 +1373,8 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
     @Override
     protected void onPause() {
         super.onPause();
+        homeInFront = false;
+        getWindow().getDecorView().removeCallbacks(autoNight);
         if (companion != null) companion.onPause();
         resumed = false;
         inFront = false;
@@ -1489,6 +1516,7 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
      */
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        lastKeyAt = android.os.SystemClock.uptimeMillis();
         // A real key, not onUserInteraction: that also runs when the firmware starts Live TV over Home at power-on.
         if (event.getAction() == KeyEvent.ACTION_DOWN) HomeKeyService.keyOnHome();
         if (homeIgnoreChannelKeys && RemoteKeys.isChannelKey(event.getKeyCode())) return true;

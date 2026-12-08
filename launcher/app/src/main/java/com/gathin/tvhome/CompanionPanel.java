@@ -335,6 +335,10 @@ final class CompanionPanel {
         menu.setPadding(dp(12), dp(14), dp(12), 0);
         menu.addView(menuButton("Conversation", this::showConversation));
         menu.addView(menuButton("Voix", this::showVoices));
+        menu.addView(menuButton("Nuit", () -> {
+            closeOverlays();
+            NightActivity.start(activity);
+        }));
         menu.addView(menuButton("Applis", () -> {
             closeOverlays();
             if (activity instanceof MainActivity) ((MainActivity) activity).onLibraryRequested();
@@ -919,6 +923,7 @@ final class CompanionPanel {
             } catch (Exception ignored) {
                 // not available
             }
+            debugNight();
             if (lastDebugAsk == null) lastDebugAsk = q;   // what was set before this visit does not count
             else if (!q.isEmpty() && !q.equals(lastDebugAsk)) {
                 lastDebugAsk = q;
@@ -936,8 +941,49 @@ final class CompanionPanel {
         }
     };
 
+    /**
+     * Test hook: adb shell setprop debug.compagnon.night "night-1" (night screen), "alarm-<seconds from now>-x"
+     * (an alarm that soon rings, with its dawn shortened to what is left). A new value each time.
+     */
+    private String lastDebugNight;
+    private void debugNight() {
+        String v = "";
+        try {
+            Object o = Class.forName("android.os.SystemProperties").getMethod("get", String.class)
+                    .invoke(null, "debug.compagnon.night");
+            v = o == null ? "" : o.toString().trim();
+        } catch (Exception ignored) {
+            // not available
+        }
+        if (lastDebugNight == null) { lastDebugNight = v; return; }
+        if (v.isEmpty() || v.equals(lastDebugNight)) return;
+        lastDebugNight = v;
+        if (v.startsWith("night")) NightActivity.start(activity);
+        else if (v.startsWith("alarm-")) {
+            try {
+                long in = Long.parseLong(v.split("-")[1]) * 1000L;
+                activity.startActivity(new Intent(activity, NightActivity.class)
+                        .putExtra(NightAlarm.EXTRA_AT, System.currentTimeMillis() + in)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (RuntimeException ignored) {
+                // bad value
+            }
+        }
+    }
+
+    /** The night screen dims the real backlight through the Compagnon: on the home screen it is the day's again. */
+    private void dayBacklight() {
+        if (service == null) return;
+        try {
+            service.send(Message.obtain(null, NightActivity.MSG_BACKLIGHT, 0, -1));
+        } catch (RemoteException ignored) {
+            // the Compagnon went away
+        }
+    }
+
     void onResume() {
         if (service == null && bound) rebind();
+        dayBacklight();
         main.removeCallbacks(debugAsk);
         main.post(debugAsk);
         if (video != null) video.onResume();
@@ -980,6 +1026,7 @@ final class CompanionPanel {
     private final ServiceConnection connection = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder binder) {
             service = new Messenger(binder);
+            if (activity.hasWindowFocus()) dayBacklight();
             if (state == State.IDLE) setState(State.IDLE);
             if (greeting == null) {
                 helloId = ++requestId;
@@ -1087,6 +1134,23 @@ final class CompanionPanel {
                     // idem
                 }
             }
+            String alarmActions = d.getString("alarm_actions");
+            if (alarmActions != null) {
+                try {
+                    org.json.JSONArray arr = new org.json.JSONArray(alarmActions);
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject a = arr.getJSONObject(i);
+                        if ("start_night_mode".equals(a.optString("type"))) {
+                            nightAfterSpeech = true;
+                            continue;
+                        }
+                        String err = NightAlarm.apply(activity, a);
+                        if (err != null) addBubble(err, Kind.ERROR);
+                    }
+                } catch (org.json.JSONException ignored) {
+                    // skipped
+                }
+            }
             if (d.getString("voice_error") != null) addBubble(d.getString("voice_error"), Kind.ERROR);
             if (d.getBoolean("service_speaks", false)) {
                 serviceSpeaking = true;
@@ -1138,14 +1202,21 @@ final class CompanionPanel {
     private void speak(String text) {
         if (!ttsReady || tts == null) {
             setState(State.IDLE);
+            onSpeechFinished();
             return;
         }
         setState(State.SPEAKING);
         tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "c" + System.nanoTime());
     }
 
+    private boolean nightAfterSpeech;
+
     private void onSpeechFinished() {
         if (state == State.SPEAKING) setState(State.IDLE);
+        if (nightAfterSpeech) {
+            nightAfterSpeech = false;
+            main.postDelayed(() -> NightActivity.start(activity), 800);
+        }
     }
 
     /** Stops whichever voice is speaking: the TV's or the Compagnon app's (OpenAI). */
@@ -1279,6 +1350,7 @@ final class CompanionPanel {
             ask.putString(KEY_TEXT, t.trim());
             ask.putString("voice", voice());
             ask.putString("apps", appNames());
+            ask.putString("alarm", NightAlarm.describe(activity));
             if (!send(MSG_ASK, id, ask)) {
                 setState(State.IDLE);
                 addBubble("L'appli Compagnon ne répond pas. Réessaie.", Kind.ERROR);
