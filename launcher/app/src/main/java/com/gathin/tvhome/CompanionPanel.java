@@ -88,7 +88,10 @@ final class CompanionPanel {
     private Typeface regular = Typeface.DEFAULT;
     private Typeface medium = Typeface.DEFAULT_BOLD;
 
-    private LinearLayout panel;
+    /** Full screen, above the apps: the card is the rounded rectangle cut out of it (see CardFrame). */
+    private FrameLayout panel;
+    private CardFrame card;
+    private View slot;
     private TextView status;
     private TextView partial;
     private Button talk;
@@ -164,15 +167,18 @@ final class CompanionPanel {
             p.video = CompanionVideo.behind(stage, WallpaperPicker.chosenFile(activity), cfg.optInt("companion_video_dim", 30), root);
         }
         // The card floats: a margin all round, a little less on the apps' side.
-        FrameLayout slot = new FrameLayout(activity);
+        // The slot only keeps the card's place in the row; the card itself is drawn by the full-screen layer
+        // above (p.panel), so it can unfold over the apps while talking without anything being laid out again.
+        View slot = new View(activity);
         slot.setPadding(p.dp(26), p.dp(26), p.dp(10), p.dp(26));
-        slot.setClipToPadding(false);
-        slot.addView(p.build(), new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        p.slot = slot;
         split.addView(slot, new LinearLayout.LayoutParams(panelW, ViewGroup.LayoutParams.MATCH_PARENT));
         split.addView(root, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
         stage.addView(split, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        stage.addView(p.build(), new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        slot.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> p.card.place());
         content.addView(stage, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         p.bind();
@@ -211,12 +217,9 @@ final class CompanionPanel {
     // ------------------------------------------------------------------ view
 
     private View build() {
-        panel = new LinearLayout(activity);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(0, 0, 0, 0);
-        panel.setBackground(glass());
-        panel.setElevation(dp(10));
+        panel = new FrameLayout(activity);
         panel.setClipChildren(false);
+        // header and partial are kept (status text, the words heard so far) but not shown in the card
 
         LinearLayout header = new LinearLayout(activity);
         header.setOrientation(LinearLayout.HORIZONTAL);
@@ -227,7 +230,6 @@ final class CompanionPanel {
         status.setLetterSpacing(0.14f);
         status.setAllCaps(true);
         header.addView(status);
-        panel.addView(header);
         header.setVisibility(View.GONE);   // no text in the card: the constellation shows what the Compagnon does
 
         scroll = new ScrollView(activity);
@@ -245,7 +247,6 @@ final class CompanionPanel {
         partial = text("", 17, 0x99FFFFFF, regular);
         partial.setGravity(Gravity.END);
         partial.setMinHeight(dp(26));
-        panel.addView(partial);
         partial.setVisibility(View.GONE);
 
         talk = new Button(activity);
@@ -256,25 +257,19 @@ final class CompanionPanel {
         talk.setStateListAnimator(null);
         talk.setTextColor(new android.content.res.ColorStateList(
                 new int[][]{{android.R.attr.state_focused}, {}}, new int[]{0xFF111111, 0xFFFFFFFF}));
-        talk.setBackground(talkBackground());
+        talk.setBackground(null);   // the focus rim is drawn by the card (CardFrame), so it follows its edges
         talk.setFocusable(true);
         talk.setId(View.generateViewId());
         talk.setNextFocusUpId(talk.getId());
         talk.setNextFocusDownId(talk.getId());
         talk.setNextFocusLeftId(talk.getId());
         talk.setOnClickListener(v -> onTalkPressed());
-        talk.setOnFocusChangeListener((v, has) -> {
-            if (menuHandle != null) menuHandle.setVisibility(has ? View.VISIBLE : View.INVISIBLE);
-            if (has && !greetedThisVisit && greeting != null && state == State.IDLE) {
-                greetedThisVisit = true;
-                speak(greeting);
-            }
-        });
         // The whole card: the constellation, the talk button over it (no text, a brighter rim when focused),
         // and a short line at the bottom that only shows for an error.
         FrameLayout stage = new FrameLayout(activity);
+        // full screen from the start (its GL surface is made once), drawn inside the card's rectangle
         constellation = new ConstellationView(activity, 200);
-        stage.addView(constellation, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        panel.addView(constellation, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         talk.setText("");
         talk.setContentDescription("Parler au Compagnon");
         stage.addView(talk, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -287,11 +282,22 @@ final class CompanionPanel {
         stage.addView(errorLine, ep);
         addOverlays(stage);
         cardStage = stage;
-        stage.setClipToOutline(true);
-        stage.setOutlineProvider(new android.view.ViewOutlineProvider() {
-            @Override public void getOutline(View v, android.graphics.Outline o) { o.setRoundRect(0, 0, v.getWidth(), v.getHeight(), dp(30)); }
+        panel.addView(stage, new FrameLayout.LayoutParams(0, 0));
+        card = new CardFrame(activity, panel, stage, constellation, appsSide, glass(), dp(30), dp(26));
+        card.slotRect = r -> {
+            if (slot == null) return false;
+            r.set(slot.getLeft() + slot.getPaddingLeft(), slot.getTop() + slot.getPaddingTop(),
+                    slot.getRight() - slot.getPaddingRight(), slot.getBottom() - slot.getPaddingBottom());
+            return r.width() > 0;
+        };
+        talk.setOnFocusChangeListener((v, has) -> {
+            card.setFocused(has);
+            if (menuHandle != null) menuHandle.setVisibility(has && !card.isOpen() ? View.VISIBLE : View.INVISIBLE);
+            if (has && !greetedThisVisit && greeting != null && state == State.IDLE) {
+                greetedThisVisit = true;
+                speak(greeting);
+            }
         });
-        panel.addView(stage, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
 
         setState(State.IDLE);
         return panel;
@@ -727,31 +733,16 @@ final class CompanionPanel {
      */
     private android.graphics.drawable.Drawable glass() {
         float r = dp(30);
+        // the dark glass and its top sheen in one fill (one full-card blend instead of two: the card unfolds
+        // to nearly the whole screen): 55 % black, lit 15 % white at the top, 3 % in the middle
         GradientDrawable fill = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0x8C000000, 0x8C000000, 0x8C000000});
+                new int[]{0x9A262626, 0x8F080808, 0x8C000000});
         fill.setCornerRadius(r);
-        GradientDrawable sheen = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0x26FFFFFF, 0x08FFFFFF, 0x00FFFFFF});
-        sheen.setCornerRadius(r);
         GradientDrawable rim = new GradientDrawable();
         rim.setCornerRadius(r);
         rim.setColor(0);
         rim.setStroke(Math.max(1, dp(1)), 0x47FFFFFF);
-        return new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{fill, sheen, rim});
-    }
-
-    private StateListDrawable talkBackground() {
-        GradientDrawable on = new GradientDrawable();
-        on.setColor(0x0DFFFFFF);
-        on.setStroke(Math.max(2, dp(2)), 0xB3FFFFFF);
-        on.setCornerRadius(dp(30));
-        GradientDrawable off = new GradientDrawable();
-        off.setColor(0);
-        off.setCornerRadius(dp(30));
-        StateListDrawable s = new StateListDrawable();
-        s.addState(new int[]{android.R.attr.state_focused}, on);
-        s.addState(new int[]{}, off);
-        return s;
+        return new android.graphics.drawable.LayerDrawable(new android.graphics.drawable.Drawable[]{fill, rim});
     }
 
     private TextView text(String s, int sp, int color, Typeface tf) {
@@ -805,8 +796,24 @@ final class CompanionPanel {
         scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
     }
 
+    private final Runnable fold = () -> {
+        if (state == State.IDLE && pendingAction == null && card != null) {
+            card.close();
+            if (menuHandle != null && talk.hasFocus()) menuHandle.setVisibility(View.VISIBLE);
+        }
+    };
+
     private void setState(State s) {
         state = s;
+        if (card != null) {
+            main.removeCallbacks(fold);
+            if (s != State.IDLE) {
+                if (menuHandle != null) menuHandle.setVisibility(View.INVISIBLE);
+                card.open();
+            } else if (card.isOpen()) {
+                main.postDelayed(fold, 4000);
+            }
+        }
         if (constellation != null) constellation.setMode(s == State.LISTENING ? ConstellationView.LISTEN
                 : s == State.THINKING ? ConstellationView.THINK : s == State.SPEAKING ? ConstellationView.SPEAK : ConstellationView.IDLE);
         switch (s) {
@@ -859,6 +866,11 @@ final class CompanionPanel {
                 return true;
             }
             if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                if (card.isOpen()) {
+                    if (state != State.IDLE) return true;   // while talking the apps are away
+                    main.removeCallbacks(fold);
+                    card.close();
+                }
                 if (lastAppFocus != null && lastAppFocus.isAttachedToWindow() && lastAppFocus.isShown()
                         && lastAppFocus.requestFocus()) return true;
                 View tile = appsSide.findViewById(R.id.card);   // the first dock tile, not the top-bar pill
@@ -959,6 +971,8 @@ final class CompanionPanel {
         if (v.isEmpty() || v.equals(lastDebugNight)) return;
         lastDebugNight = v;
         if (v.startsWith("night")) NightActivity.start(activity);
+        else if (v.startsWith("open")) card.open();
+        else if (v.startsWith("close")) card.close();
         else if (v.startsWith("alarm-")) {
             try {
                 long in = Long.parseLong(v.split("-")[1]) * 1000L;
@@ -1244,6 +1258,15 @@ final class CompanionPanel {
         }
         if (info.getVisibility() == View.VISIBLE) {
             closeInfo();
+            return true;
+        }
+        if (card.isOpen() && (state == State.IDLE || state == State.SPEAKING)) {
+            if (state == State.SPEAKING) {
+                stopSpeech();
+                setState(State.IDLE);
+            }
+            main.removeCallbacks(fold);
+            fold.run();
             return true;
         }
         View f = activity.getCurrentFocus();

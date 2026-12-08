@@ -46,6 +46,18 @@ final class ConstellationView extends TextureView implements TextureView.Surface
     }
 
     void setMode(int m) { mode = m; }
+
+    /**
+     * The part of the view the constellation lives in (the card, while the view itself stays full size so its
+     * surface never has to be made again): it is centred and sized on this rectangle. Empty = the whole view.
+     * fast: while the card grows or shrinks, frames at 60/s instead of 30/s.
+     */
+    private volatile float frameL, frameT, frameR, frameB;
+    private volatile long fastUntil;
+    void setFrame(float l, float t, float r, float b, long fastMs) {
+        frameL = l; frameT = t; frameR = r; frameB = b;
+        if (fastMs > 0) fastUntil = SystemClock.uptimeMillis() + fastMs;
+    }
     /** A word is being spoken now (TextToSpeech onRangeStart): a flash runs through the network. */
     void onWord() { wordAt = SystemClock.uptimeMillis(); }
     void pause() { paused = true; }
@@ -114,6 +126,7 @@ final class ConstellationView extends TextureView implements TextureView.Surface
                 float dt = Math.min(0.05f, (now - last) / 1000f);
                 last = now;
                 if (now - propT > 1000) { propT = now; forced = debugMode(); }   // adb: setprop debug.compagnon.mode 0..3, to test the states
+                scene.setFrame(frameL, frameT, frameR, frameB);
                 scene.frame(dt, forced >= 0 ? forced : mode, now - wordAt < 220, width, height);
                 EGL14.eglSwapBuffers(dpy, surf);
                 frames++;
@@ -122,7 +135,8 @@ final class ConstellationView extends TextureView implements TextureView.Surface
                     android.util.Log.i("Constellation", String.format(java.util.Locale.ROOT, "%.1f fps", fps[0]));
                 }
                 long spent = SystemClock.uptimeMillis() - now;
-                if (spent < 33) SystemClock.sleep(33 - spent);
+                int budget = now < fastUntil ? 16 : 33;
+                if (spent < budget) SystemClock.sleep(budget - spent);
             }
             scene.release();
             EGL14.eglMakeCurrent(dpy, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
@@ -197,6 +211,15 @@ final class ConstellationView extends TextureView implements TextureView.Surface
         final FloatBuffer lines, points;
         int lineCount, pointCount;
         float W, H, U, cx, cy, cY, sY, cP, sP, cR, sR;
+        /** The card's rectangle in the view (see ConstellationView.setFrame); FW <= 0: the whole view. */
+        float FX, FY, FW, FH;
+        void setFrame(float l, float t, float r, float b) {
+            FX = l; FY = t; FW = r - l; FH = b - t;
+        }
+        float fw() { return FW > 0 ? FW : W; }
+        float fh() { return FH > 0 ? FH : H; }
+        float fx() { return FW > 0 ? FX : 0; }
+        float fy() { return FH > 0 ? FY : 0; }
         final float[] tmp = new float[3];
 
         Scene(int n) {
@@ -408,8 +431,10 @@ final class ConstellationView extends TextureView implements TextureView.Surface
         void build(int mode) {
             lines.clear(); points.clear(); lineCount = 0; pointCount = 0;
             float close = cam[4];
-            U = Math.min(W, H) * 0.44f * cam[2] * (1 + close * 0.55f);
-            cx = W / 2; cy = H / 2;
+            // a wide card (unfolded while talking): the camera steps back a little to keep the whole network in
+            float wide = clamp((fw() / fh() - 0.65f) / 1.2f, 0, 1);
+            U = Math.min(fw(), fh()) * 0.44f * (1 - 0.22f * wide) * cam[2] * (1 + close * 0.55f);
+            cx = fx() + fw() / 2; cy = fy() + fh() / 2;
             cY = (float) Math.cos(cam[0]); sY = (float) Math.sin(cam[0]); cP = (float) Math.cos(cam[1]); sP = (float) Math.sin(cam[1]);
             cR = (float) Math.cos(cam[3]); sR = (float) Math.sin(cam[3]);
             float breathe = 1 + 0.03f * (float) Math.sin(t * 1.1) + (mode == LISTEN ? -0.1f + v * 0.06f : 0) + (mode == SPEAK ? v * 0.04f : 0);
@@ -423,7 +448,7 @@ final class ConstellationView extends TextureView implements TextureView.Surface
                 }
                 proj(x, y, z); px[i] = tmp[0]; py[i] = tmp[1]; pk[i] = tmp[2];
             }
-            float SU = Math.min(U * (0.78f + close * 0.35f) / (1 + close * 0.55f) * (1 + close * 0.4f), W * 0.43f);
+            float SU = Math.min(U * (0.78f + close * 0.35f) / (1 + close * 0.55f) * (1 + close * 0.4f), fw() * 0.43f);
             if (mode == THINK) eye(t);
             float active = 0;
             for (int i = 0; i < K; i++) {
@@ -497,7 +522,7 @@ final class ConstellationView extends TextureView implements TextureView.Surface
             float core = (1 - active) * (mode == THINK ? 0.6f : 1);
             if (core > 0.02f) { proj(0, 0, 0); float r = U * (0.07f + v * 0.07f + 0.01f * (float) Math.sin(t * 2));
                 point(tmp[0], tmp[1], r * 6, ICE, 0.5f * core); point(tmp[0], tmp[1], r * 2.4f, WHITE, 0.95f * core); }
-            if (flash > 0) line(0, H * (1 - flash), W, H * (1 - flash), WHITE, flash * 0.8f);
+            if (flash > 0) line(fx(), fy() + fh() * (1 - flash), fx() + fw(), fy() + fh() * (1 - flash), WHITE, flash * 0.8f);
         }
 
         /** The diagram around the network: wire sphere, graded plane, rings, angle, spirals, curves, scope, sight. */
