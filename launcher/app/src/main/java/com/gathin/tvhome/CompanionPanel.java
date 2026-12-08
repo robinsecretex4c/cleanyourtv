@@ -825,6 +825,43 @@ final class CompanionPanel {
             case SPEAKING: status.setText("Je parle"); break;
             default: status.setText(bound ? "OK pour parler" : "");
         }
+        wakeWord();
+    }
+
+    // ------------------------------------------------------------------ « Dis-moi Jarvis »
+
+    private boolean resumed;
+
+    /** The wake phrase is listened for only while the panel waits: never while Jarvis listens, thinks or speaks. */
+    private void wakeWord() {
+        main.removeCallbacks(startWake);
+        if (resumed && state == State.IDLE) main.postDelayed(startWake, 700);   // after the last word has died away
+        else WakeWord.stop();
+    }
+
+    private final Runnable startWake = this::startWake;
+
+    private void startWake() {
+        if (resumed && state == State.IDLE) WakeWord.start(activity, this::onWake);
+    }
+
+    /** « Dis-moi Jarvis » heard on the home screen: a chime, then the panel listens as if OK had been pressed. */
+    private void onWake() {
+        if (!resumed || state != State.IDLE) return;
+        WakeWord.chime();
+        listenNow(350);
+    }
+
+    private void listenNow(long delay) {
+        if (activity instanceof MainActivity) ((MainActivity) activity).noteUse();
+        cancelAction();
+        closeOverlays();
+        greetedThisVisit = true;   // no greeting over the listening
+        talk.requestFocus();
+        card.open();
+        main.postDelayed(() -> {
+            if (resumed && (state == State.IDLE || state == State.SPEAKING)) onTalkPressed();
+        }, delay);
     }
 
     private int dp(int v) {
@@ -1035,6 +1072,14 @@ final class CompanionPanel {
     }
 
     void onResume() {
+        resumed = true;
+        long heardAt = WakeWord.listenOnHomeAt;
+        WakeWord.listenOnHomeAt = 0;
+        if (heardAt > 0 && android.os.SystemClock.uptimeMillis() - heardAt < 5000) {   // the night screen heard « Dis-moi Jarvis » and closed itself
+            listenNow(600);
+        } else {
+            wakeWord();
+        }
         if (service == null && bound) rebind();
         dayBacklight();
         main.removeCallbacks(debugAsk);
@@ -1044,6 +1089,9 @@ final class CompanionPanel {
     }
 
     void onPause() {
+        resumed = false;
+        main.removeCallbacks(startWake);
+        WakeWord.stop();
         main.removeCallbacks(debugAsk);
         if (video != null) video.onPause();
         if (constellation != null) constellation.pause();

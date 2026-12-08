@@ -15,6 +15,8 @@ android {
         targetSdk 34
         versionCode 15
         versionName '3.6-robin11'
+        // « Dis-moi Jarvis » (WakeWord): Vosk's native library only for this TV's CPU, not all four (36 MB).
+        ndk { abiFilters 'armeabi-v7a' }
     }
 
     buildTypes {
@@ -45,6 +47,10 @@ android {
 dependencies {
     implementation 'androidx.recyclerview:recyclerview:1.3.2'
     implementation 'androidx.dynamicanimation:dynamicanimation:1.0.0'
+    // « Dis-moi Jarvis » (WakeWord): Vosk offline speech recognition and JNA, which it calls through.
+    // The two AARs come from Maven Central (sha1 checked) and live outside the repo, beside the JDK.
+    def vosk = new File(System.getProperty('user.home'), 'cleanyourtv-deps/vosk')
+    implementation files(new File(vosk, 'vosk-android-0.3.75.aar'), new File(vosk, 'jna-5.18.1.aar'))
     // Test only (never in the APK): plain JVM tests for the module card validators, src/test.
     testImplementation 'junit:junit:4.13.2'
 }

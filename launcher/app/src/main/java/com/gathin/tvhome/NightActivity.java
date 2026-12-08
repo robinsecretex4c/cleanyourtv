@@ -201,6 +201,7 @@ public class NightActivity extends Activity {
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             long now = System.currentTimeMillis();
+            wakeWord();
             if (mode == OFF) {
                 if (now >= offUntil) {   // 16:30: the screen comes back on the home screen
                     finish();
@@ -271,6 +272,7 @@ public class NightActivity extends Activity {
 
     private void startRing() {
         if (mode == RING) return;
+        WakeWord.stop();
         mode = RING;
         ringStart = System.currentTimeMillis();
         spoke = false;
@@ -368,6 +370,22 @@ public class NightActivity extends Activity {
         }
     }
 
+    // ------------------------------------------------------------------ « Dis-moi Jarvis »
+
+    /** Only on the night screen itself: not while the screen is off (8:30-16:30), not at dawn, not while it rings. */
+    private void wakeWord() {
+        if (inFront && mode == NIGHT) WakeWord.start(this, this::onWake);
+        else WakeWord.stop();
+    }
+
+    /** Heard: a chime, the night screen closes and the home screen's panel listens (CompanionPanel.onResume). */
+    private void onWake() {
+        if (!inFront || mode != NIGHT) return;
+        WakeWord.chime();
+        WakeWord.listenOnHomeAt = android.os.SystemClock.uptimeMillis();
+        finish();
+    }
+
     // ------------------------------------------------------------------ keys
 
     @Override
@@ -401,6 +419,7 @@ public class NightActivity extends Activity {
     @Override
     protected void onPause() {
         inFront = false;
+        WakeWord.stop();
         sendBacklight(-1);
         sentBacklight = Integer.MIN_VALUE;
         main.removeCallbacks(tick);

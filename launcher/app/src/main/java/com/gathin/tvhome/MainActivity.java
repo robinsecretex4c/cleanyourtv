@@ -354,6 +354,10 @@ public class MainActivity extends Activity implements AppAdapter.TileListener {
             getWindow().getDecorView().postDelayed(this, 60_000);
         }
     };
+    /** Something happened without a key (« Dis-moi Jarvis »): the 30 minutes before the night screen start again. */
+    void noteUse() {
+        lastKeyAt = android.os.SystemClock.uptimeMillis();
+    }
     /** Times the tiles were rebuilt at the panel's narrower width (at most twice, see the grid layout listener). */
     private int companionTileResets;
     /** Key of the tile being carried in reorder mode, or null. */
