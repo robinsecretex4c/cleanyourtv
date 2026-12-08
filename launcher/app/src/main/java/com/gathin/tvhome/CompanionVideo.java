@@ -26,7 +26,7 @@ final class CompanionVideo {
     static final String FILE_NAME = "companion.mp4";
     private static final long FADE_MS = 600;
 
-    private final File clip;
+    private File clip;
     private final TextureView video;
     private Surface surface;
     private MediaPlayer player;
@@ -80,13 +80,21 @@ final class CompanionVideo {
         start();
     }
 
+    /** Plays another clip from now on; null leaves the plain black background. */
+    void setClip(File f) {
+        clip = f;
+        failed = false;
+        stop();
+        start();
+    }
+
     void onPause() {
         resumed = false;
         stop();
     }
 
     private void start() {
-        if (!resumed || failed || surface == null || player != null || !clip.isFile()) return;
+        if (!resumed || failed || surface == null || player != null || clip == null || !clip.isFile()) return;
         int gen = ++generation;
         MediaPlayer mp = new MediaPlayer();
         player = mp;

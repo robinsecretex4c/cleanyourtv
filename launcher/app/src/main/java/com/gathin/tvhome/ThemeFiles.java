@@ -6,6 +6,9 @@ import java.util.regex.Pattern;
 /** The files ThemeProvider may write or delete under Config.dir, by the URI's path segments. */
 final class ThemeFiles {
     static final String WALLPAPERS = "wallpapers";
+    /** Video backgrounds for the Compagnon home screen (WallpaperPicker), added with compagnon-tv/ajouter-fond.sh. */
+    static final String VIDEO_BACKGROUNDS = "fonds";
+    private static final Pattern VIDEO = Pattern.compile("[a-z0-9][a-z0-9-]{0,39}\\.mp4");
     /** The names tools/theme.sh accepts for a collection image, and the types WallpaperRotation reads. */
     private static final Pattern IMAGE = Pattern.compile("[A-Za-z0-9_.-]+\\.(jpg|jpeg|png|webp)",
             Pattern.CASE_INSENSITIVE);
@@ -21,6 +24,9 @@ final class ThemeFiles {
                     || CompanionVideo.FILE_NAME.equals(name)
                     ? name : null;
         }
+        if (segments.size() == 2 && VIDEO_BACKGROUNDS.equals(segments.get(0)) && videoBackground(segments.get(1))) {
+            return VIDEO_BACKGROUNDS + "/" + segments.get(1);
+        }
         if (segments.size() == 2 && WALLPAPERS.equals(segments.get(0))
                 && (collectionImage(segments.get(1)) || WallpaperCaptions.FILE_NAME.equals(segments.get(1)))) {
             return WALLPAPERS + "/" + segments.get(1);
@@ -31,6 +37,10 @@ final class ThemeFiles {
     /** True for "wallpapers" alone: a delete of it clears the collection's images. */
     static boolean isCollection(List<String> segments) {
         return segments != null && segments.size() == 1 && WALLPAPERS.equals(segments.get(0));
+    }
+
+    static boolean videoBackground(String name) {
+        return name != null && VIDEO.matcher(name).matches();
     }
 
     static boolean collectionImage(String name) {

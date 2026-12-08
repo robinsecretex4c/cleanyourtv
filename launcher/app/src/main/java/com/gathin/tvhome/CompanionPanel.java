@@ -158,10 +158,10 @@ final class CompanionPanel {
         split.setOrientation(LinearLayout.HORIZONTAL);
         int screenW = activity.getResources().getDisplayMetrics().widthPixels;
         int panelW = Math.round(screenW * WIDTH_FRACTION);
-        File clip = new File(Config.dir(activity), CompanionVideo.FILE_NAME);
-        if (cfg.optBoolean("companion_video", false) && clip.isFile()) {
+        if (cfg.optBoolean("companion_video", false)) {
             // While it plays the apps' own plain background steps aside so the video shows behind them too.
-            p.video = CompanionVideo.behind(stage, clip, cfg.optInt("companion_video_dim", 30), root);
+            // The clip is the one chosen with the wallpaper button (WallpaperPicker), companion.mp4 at first.
+            p.video = CompanionVideo.behind(stage, WallpaperPicker.chosenFile(activity), cfg.optInt("companion_video_dim", 30), root);
         }
         // The card floats: a margin all round, a little less on the apps' side.
         FrameLayout slot = new FrameLayout(activity);
@@ -897,6 +897,11 @@ final class CompanionPanel {
         return false;
     }
 
+    /** The video background, for the wallpaper button; null when the theme has none. */
+    CompanionVideo video() {
+        return video;
+    }
+
     // ------------------------------------------------------------------ lifecycle
 
     /**
@@ -917,6 +922,7 @@ final class CompanionPanel {
             if (lastDebugAsk == null) lastDebugAsk = q;   // what was set before this visit does not count
             else if (!q.isEmpty() && !q.equals(lastDebugAsk)) {
                 lastDebugAsk = q;
+                android.util.Log.i("CompanionPanel", "test ask, state=" + state);
                 if (state == State.IDLE || state == State.SPEAKING) {
                     stopSpeech();
                     closeInfo();
@@ -1049,6 +1055,7 @@ final class CompanionPanel {
             }
             return true;
         }
+        android.util.Log.i("CompanionPanel", "reply what=" + msg.what + " id=" + msg.arg1 + "/" + requestId + " state=" + state);
         if (msg.arg1 != requestId) return true;   // stale answer
         Bundle d = msg.getData() == null ? new Bundle() : msg.getData();
         if (msg.what == MSG_SPEAK_END) {
