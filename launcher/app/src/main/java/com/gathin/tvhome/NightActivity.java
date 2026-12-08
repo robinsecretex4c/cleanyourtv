@@ -47,7 +47,7 @@ import java.util.Locale;
  */
 public class NightActivity extends Activity {
     private static final int NIGHT = 0, DAWN = 1, RING = 2, OFF = 3;
-    static final String EXTRA_OFF = "off";
+    static final String EXTRA_OFF = "off", EXTRA_OFF_UNTIL = "off_until";
     /** True while the night screen is in front (NightReceiver: the day "off" only replaces Home or this). */
     static boolean inFront;
     private long offUntil;
@@ -200,9 +200,11 @@ public class NightActivity extends Activity {
             boolean noDawn = i.getBooleanExtra(NightAlarm.EXTRA_NO_DAWN, false);
             if (noDawn || System.currentTimeMillis() >= at) startRing();
             else mode = DAWN;
-        } else if (i != null && i.getBooleanExtra(EXTRA_OFF, false) && mode != RING && NightAlarm.offUntil() > 0) {
+        } else if (i != null && i.getBooleanExtra(EXTRA_OFF, false) && mode != RING
+                && (NightAlarm.offUntil() > 0 || i.getLongExtra(EXTRA_OFF_UNTIL, 0) > System.currentTimeMillis())) {
             mode = OFF;
-            offUntil = NightAlarm.offUntil();
+            long test = i.getLongExtra(EXTRA_OFF_UNTIL, 0);   // a short test range (CompanionPanel's shell hook)
+            offUntil = test > 0 ? test : NightAlarm.offUntil();
         } else if (mode != RING) {
             mode = NIGHT;
         }
@@ -249,7 +251,7 @@ public class NightActivity extends Activity {
                     return;
                 }
                 sendBacklight(0);
-                main.postDelayed(this, 30_000);
+                main.postDelayed(this, Math.max(200, Math.min(30_000, offUntil - now)));
                 return;
             }
             if (mode == DAWN && now >= alarmAt) startRing();

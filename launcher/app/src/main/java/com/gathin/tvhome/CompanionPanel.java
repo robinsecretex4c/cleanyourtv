@@ -971,6 +971,15 @@ final class CompanionPanel {
         if (v.isEmpty() || v.equals(lastDebugNight)) return;
         lastDebugNight = v;
         if (v.startsWith("night")) NightActivity.start(activity);
+        else if (v.startsWith("off-")) {   // "off-<seconds>-x": the weekday screen-off, for a short test
+            try {
+                long until = System.currentTimeMillis() + Long.parseLong(v.split("-")[1]) * 1000L;
+                activity.startActivity(new Intent(activity, NightActivity.class).putExtra(NightActivity.EXTRA_OFF, true)
+                        .putExtra(NightActivity.EXTRA_OFF_UNTIL, until).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } catch (RuntimeException ignored) {
+                // bad value
+            }
+        }
         else if (v.startsWith("open")) card.open();
         else if (v.startsWith("close")) card.close();
         else if (v.startsWith("alarm-")) {
