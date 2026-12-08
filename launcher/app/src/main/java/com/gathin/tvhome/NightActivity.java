@@ -37,7 +37,7 @@ import java.util.Locale;
 
 /**
  * Night screen and alarm clock of the Compagnon (NightAlarm). Three moments:
- * - NIGHT: almost black, a constellation breathing very dimly, whose fibres weave the texts (WireClock), the time, the next alarm and the weather
+ * - NIGHT: almost black, the « Galaxie » (GalaxyView): a slow galaxy of stars and fibres, the time drawn as a constellation, a 24 h dial with the next alarm, the date and the weather
  *   small and dark grey; the panel backlight is very low (picture_backlight, through the Compagnon app). Any key
  *   only wakes the screen: it closes the night screen and goes back to the home screen.
  * - DAWN: from 5 minutes before the alarm, the constellation and the text brighten little by little.
@@ -60,23 +60,10 @@ public class NightActivity extends Activity {
         return NightAlarm.prefs(c).getInt("nuit", 8);
     }
     private int sentBacklight = Integer.MIN_VALUE;
-    private WireClock wire;
+    /** The « Galaxie » night screen: stars, fibres, the time as a constellation, the 24 h dial (GalaxyView). */
+    private GalaxyView galaxy;
     private TextView dateLabel;
     private FrameLayout root;
-    private View rowView;
-
-    /** The woven clock follows the (invisible) clock text, and its fibres start at the constellation's heart. */
-    private void placeWire() {
-        if (wire == null || texts.getWidth() == 0) return;
-        float h = root.getHeight();
-        constellation.setFrame(dp(40), h / 2 - dp(250), dp(40) + dp(440), h / 2 + dp(250), 0);
-        wire.setOrigin(texts.getLeft() + clock.getLeft() + clock.getPaddingLeft(), texts.getTop() + clock.getTop() + clock.getBaseline());
-        float in = dp(10);
-        wire.setLineAnchors(new float[][]{
-                {texts.getLeft() + dateLabel.getLeft() - in, texts.getTop() + dateLabel.getTop() + dateLabel.getHeight() / 2f},
-                {texts.getLeft() + rowView.getLeft() - in, texts.getTop() + rowView.getTop() + rowView.getHeight() / 2f}});
-        wire.setText(clock.getText().toString());
-    }
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private int mode = NIGHT;
@@ -85,7 +72,6 @@ public class NightActivity extends Activity {
     private boolean spoke;
     private float density;
 
-    private ConstellationView constellation;
     private TextView clock, alarmLabel, weatherLabel, hint;
     private Icon alarmIcon, weatherIcon;
     private LinearLayout texts;
@@ -121,58 +107,32 @@ public class NightActivity extends Activity {
         } catch (RuntimeException ignored) {
             // the system font then
         }
+        Typeface thin = light;
+        try {
+            thin = getResources().getFont(R.font.outfit_extralight);
+        } catch (RuntimeException ignored) {
+            // regular Outfit then
+        }
         root = new FrameLayout(this);
         root.setBackgroundColor(0xFF000000);
-        // full screen: the network lives in a frame on the left (setFrame in placeWire) and melts into the black
-        // towards its edges, with no cut anywhere; its fibres reach the texts on the right
-        constellation = new ConstellationView(this, 120);
-        root.addView(constellation, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
+        galaxy = new GalaxyView(this, thin);
+        root.addView(galaxy, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        // the galaxy draws every text; these stay as holders (and the hint while ringing, at the bottom)
         texts = new LinearLayout(this);
         texts.setOrientation(LinearLayout.VERTICAL);
-        clock = text(112, light);
-        clock.setSingleLine(true);
-        clock.setText("00:00");
-        clock.setVisibility(View.INVISIBLE);   // keeps the place; the constellation's threads draw the time (WireClock)
-        texts.addView(clock, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        texts.setGravity(Gravity.CENTER_HORIZONTAL);
+        clock = text(20, light);
         dateLabel = text(20, light);
-        dateLabel.setLetterSpacing(0.08f);
-        LinearLayout.LayoutParams dp0 = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        dp0.topMargin = dp(18);
-        texts.addView(dateLabel, dp0);
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
+        alarmLabel = text(20, light);
+        weatherLabel = text(20, light);
         alarmIcon = new Icon(this, Icon.ALARM);
-        row.addView(alarmIcon, new LinearLayout.LayoutParams(dp(22), dp(22)));
-        alarmLabel = text(22, light);
-        alarmLabel.setPadding(dp(8), 0, dp(30), 0);
-        row.addView(alarmLabel);
         weatherIcon = new Icon(this, Icon.CLOUD);
-        row.addView(weatherIcon, new LinearLayout.LayoutParams(dp(24), dp(24)));
-        weatherLabel = text(22, light);
-        weatherLabel.setPadding(dp(8), 0, 0, 0);
-        row.addView(weatherLabel);
-        LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rp.topMargin = dp(14);
-        texts.addView(row, rp);
         hint = text(16, light);
-        LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        hp.topMargin = dp(30);
-        texts.addView(hint, hp);
-        FrameLayout.LayoutParams tp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL | Gravity.START);
-        tp.leftMargin = dp(520);
-        tp.rightMargin = dp(40);
+        hint.setLetterSpacing(0.2f);
+        texts.addView(hint);
+        FrameLayout.LayoutParams tp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        tp.bottomMargin = dp(28);
         root.addView(texts, tp);
-        wire = new WireClock(this, light, clock.getTextSize());
-        root.addView(wire, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        root.addOnLayoutChangeListener((v, l, t, r, b2, ol, ot, or, ob) -> placeWire());
-        dateLabel.setAlpha(0f);
-        row.setAlpha(0f);
-        wire.setSource(constellation);
-        wire.addFollower(dateLabel);
-        wire.addFollower(row);
-        rowView = row;
         setContentView(root);
         tts = new TextToSpeech(getApplicationContext(), st -> main.post(() -> {
             if (tts == null || st != TextToSpeech.SUCCESS) return;
@@ -206,9 +166,8 @@ public class NightActivity extends Activity {
             mode = NIGHT;
         }
         boolean off = mode == OFF;
-        constellation.setVisibility(off ? View.INVISIBLE : View.VISIBLE);
+        galaxy.setVisibility(off ? View.INVISIBLE : View.VISIBLE);
         texts.setVisibility(off ? View.INVISIBLE : View.VISIBLE);
-        wire.setVisibility(off ? View.INVISIBLE : View.VISIBLE);
         main.removeCallbacks(tick);
         main.post(tick);
     }
@@ -257,19 +216,20 @@ public class NightActivity extends Activity {
                 return;
             }
             float e = light();
-            constellation.setAlpha(0.3f + 0.7f * e);
+            galaxy.setLight(e);
             int col = grey(Math.round(46 + e * (236 - 46)));
             for (TextView t : new TextView[]{dateLabel, alarmLabel, weatherLabel, hint}) t.setTextColor(col);
             alarmIcon.setColor(col);
             weatherIcon.setColor(col);
-            wire.setColor(grey(Math.round(80 + e * (255 - 80))));
             String hm = new SimpleDateFormat("HH:mm", Locale.FRANCE).format(new Date(now));
             clock.setText(hm);
-            wire.setText(hm);
-            dateLabel.setText(new SimpleDateFormat("EEEE d MMMM", Locale.FRANCE).format(new Date(now)).toUpperCase(Locale.FRANCE));
-            String next = mode == NIGHT ? NightAlarm.nextLabel(NightActivity.this)
-                    : new SimpleDateFormat("HH:mm", Locale.FRANCE).format(alarmAt);
+            galaxy.setTime(hm);
+            galaxy.setDate(new SimpleDateFormat("EEEE d MMMM", Locale.FRANCE).format(new Date(now)).toUpperCase(Locale.FRANCE));
+            long[] nx = NightAlarm.next(NightActivity.this);
+            long at = mode == NIGHT ? (nx == null ? 0 : nx[0]) : alarmAt;
+            String next = at > 0 ? new SimpleDateFormat("H:mm", Locale.FRANCE).format(at) : "";
             alarmLabel.setText(next.isEmpty() ? "—" : next);
+            galaxy.setAlarm(at, next);
             hint.setText(mode == RING ? "OK : arrêter   ·   Bas : encore 9 min" : "");
             backlight(e);
             if (now - weatherAt > 30 * 60_000L) askWeather();
@@ -434,7 +394,6 @@ public class NightActivity extends Activity {
     protected void onResume() {
         super.onResume();
         inFront = true;
-        constellation.resume();
         main.removeCallbacks(tick);
         main.post(tick);
     }
@@ -444,7 +403,6 @@ public class NightActivity extends Activity {
         inFront = false;
         sendBacklight(-1);
         sentBacklight = Integer.MIN_VALUE;
-        constellation.pause();
         main.removeCallbacks(tick);
         super.onPause();
     }
@@ -479,6 +437,8 @@ public class NightActivity extends Activity {
             weather = msg.getData();
             weatherAt = System.currentTimeMillis();
             weatherLabel.setText(Math.round(weather.getDouble("temp")) + " °C");
+            galaxy.setWeather((weather.getString("city", "Bordeaux") + " · " + Math.round(weather.getDouble("temp")) + "° · "
+                    + describe(weather.getInt("code"))).toUpperCase(Locale.FRANCE));
             weatherIcon.setKind(iconFor(weather.getInt("code")));
         }
         return true;
